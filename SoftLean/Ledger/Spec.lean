@@ -41,11 +41,19 @@ def Txn.delta (t : Txn) (a : Account) : Int := sumFor t.postings a
 def Txn.reverse (t : Txn) : Txn :=
   ⟨t.postings.map (fun p => ⟨p.account, -p.amount⟩)⟩
 
-/-- Das Journal: alle akzeptierten Buchungen in Reihenfolge. -/
-abbrev Journal := List Txn
+/-- Ein Journaleintrag: die verbuchte Buchung und, falls sie eine Stornobuchung
+ist, die Nummer des Eintrags, den sie storniert. -/
+structure Entry where
+  txn : Txn
+  stornoVon : Option Nat
+  deriving Repr
+
+/-- Das Journal: alle akzeptierten Einträge in Reihenfolge. Die Nummer eines
+Eintrags ist seine Position, beginnend bei 0. -/
+abbrev Journal := List Entry
 
 /-- Der Saldo eines Kontos laut Journal. Das ist die Referenzdefinition. -/
-def balanceOf (j : Journal) (a : Account) : Int := (j.map (·.delta a)).sum
+def balanceOf (j : Journal) (a : Account) : Int := (j.map (·.txn.delta a)).sum
 
 /-- Der Kontenplan: welche Konten es gibt und welche Untergrenze ihr Saldo hat.
 
@@ -70,7 +78,33 @@ def FloorsOk (C : Chart) (bal : Account → Int) : Prop :=
 structure Admissible (C : Chart) (j : Journal) (t : Txn) : Prop where
   balanced : t.Balanced
   known : ∀ p ∈ t.postings, p.account ∈ C.accounts
-  floors : FloorsOk C (balanceOf (j ++ [t]))
+  floors : FloorsOk C (fun a => balanceOf j a + t.delta a)
+
+/-- Was man vom Buchungskern verlangen kann. -/
+inductive Request where
+  /-- eine neue Buchung verbuchen -/
+  | buchung (t : Txn)
+  /-- den Journaleintrag mit Nummer `i` stornieren -/
+  | storno (i : Nat)
+  deriving Repr
+
+/-- `Accepts C j r e`: beim Journalstand `j` ist die Anfrage `r` zulässig und
+führt zum neuen Journaleintrag `e`.
+
+Ein Storno von Eintrag `i` ist zulässig, wenn
+1. es den Eintrag `i` gibt,
+2. er selbst keine Stornobuchung ist,
+3. er noch nicht storniert wurde,
+4. seine Umkehrbuchung zulässig ist (insbesondere die Untergrenzen hält). -/
+inductive Accepts (C : Chart) (j : Journal) : Request → Entry → Prop
+  | buchung (t : Txn) :
+      Admissible C j t → Accepts C j (.buchung t) ⟨t, none⟩
+  | storno (i : Nat) (o : Entry) :
+      j[i]? = some o →
+      o.stornoVon = none →
+      (∀ e ∈ j, e.stornoVon ≠ some i) →
+      Admissible C j o.txn.reverse →
+      Accepts C j (.storno i) ⟨o.txn.reverse, some i⟩
 
 /-- Die Schnittstelle, die eine Implementierung liefern muss. -/
 structure Impl where
@@ -78,26 +112,33 @@ structure Impl where
   State : Type
   /-- leeres Hauptbuch -/
   empty : State
-  /-- Buchung verbuchen; `none` = abgelehnt -/
-  post : State → Txn → Option State
+  /-- Anfrage ausführen; `none` = abgelehnt -/
+  post : State → Request → Option State
   /-- Saldo abfragen -/
   balance : State → Account → Int
+  /-- Anzahl der Journaleinträge; der nächste Eintrag bekommt diese Nummer -/
+  size : State → Nat
 
-/-- `Reachable I s j`: Zustand `s` ist vom leeren Hauptbuch aus erreichbar,
-und `j` ist die Folge der dabei akzeptierten Buchungen. -/
-inductive Reachable (I : Impl) : I.State → Journal → Prop
-  | empty : Reachable I I.empty []
-  | post {s s' : I.State} {j : Journal} {t : Txn} :
-      Reachable I s j → I.post s t = some s' → Reachable I s' (j ++ [t])
+/-- `Reachable C I s j`: Zustand `s` ist vom leeren Hauptbuch aus über zulässige
+Anfragen erreichbar, und `j` ist das dabei entstandene Journal. -/
+inductive Reachable (C : Chart) (I : Impl) : I.State → Journal → Prop
+  | empty : Reachable C I I.empty []
+  | step {s s' : I.State} {j : Journal} {r : Request} {e : Entry} :
+      Reachable C I s j → I.post s r = some s' → Accepts C j r e →
+      Reachable C I s' (j ++ [e])
 
 /-- **Die Spezifikation.** Eine Implementierung ist für den Kontenplan `C`
 korrekt, wenn sie
-1. jede zulässige Buchung annimmt,
-2. jede unzulässige Buchung ablehnt,
-3. als Saldo immer genau den Saldo laut Journal liefert. -/
+1. jede zulässige Anfrage annimmt,
+2. jede unzulässige Anfrage ablehnt,
+3. als Saldo immer genau den Saldo laut Journal liefert,
+4. als Größe immer die Länge des Journals liefert. -/
 structure Correct (C : Chart) (I : Impl) : Prop where
-  accepts : ∀ {s j} (t : Txn), Reachable I s j → Admissible C j t → (I.post s t).isSome
-  rejects : ∀ {s j} (t : Txn), Reachable I s j → ¬ Admissible C j t → I.post s t = none
-  balance_eq : ∀ {s j}, Reachable I s j → ∀ a, I.balance s a = balanceOf j a
+  accepts : ∀ {s j} (r : Request) (e : Entry),
+    Reachable C I s j → Accepts C j r e → (I.post s r).isSome
+  rejects : ∀ {s j} (r : Request),
+    Reachable C I s j → (∀ e, ¬ Accepts C j r e) → I.post s r = none
+  balance_eq : ∀ {s j}, Reachable C I s j → ∀ a, I.balance s a = balanceOf j a
+  size_eq : ∀ {s j}, Reachable C I s j → I.size s = j.length
 
 end SoftLean.Ledger
