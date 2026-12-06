@@ -1,0 +1,10 @@
+name = "softlean"
+version = "0.1.0"
+defaultTargets = ["SoftLean", "demo"]
+
+[[lean_lib]]
+name = "SoftLean"
+
+[[lean_exe]]
+name = "demo"
+root = "Main"
