@@ -9,27 +9,57 @@ Dazu ausführbare Beispiele als Plausibilitätsprüfung der Spezifikation.
 -/
 namespace SoftLean.Ledger
 
-example : Correct impl := correct
+example (C : Chart) : Correct C (impl C) := correct C
 
-#assert_axioms correct conservation untouched journal_balanced
+#assert_axioms correct conservation floors_respected untouched journal_valid
+  storno_cancels reverse_balanced
 
--- Bilanzerhaltung, auf die konkrete Implementierung angewandt
-example {s : State} {j : Journal} (hr : Reachable impl s j) (accts : List Account)
-    (hnd : accts.Nodup) (hcov : ∀ t ∈ j, ∀ p ∈ t.postings, p.account ∈ accts) :
-    (accts.map (balance s)).sum = 0 :=
-  conservation correct hr accts hnd hcov
+-- Die Folgerungen, auf die konkrete Implementierung angewandt
+example (C : Chart) {s : State} {j : Journal} (hr : Reachable (impl C) s j) :
+    (C.accounts.map (balance s)).sum = 0 :=
+  conservation (correct C) hr
 
--- Beispiele: Spezifikation und Implementierung verhalten sich wie erwartet
-def miete : Txn := ⟨[⟨1, 80000⟩, ⟨2, -80000⟩]⟩
-def split : Txn := ⟨[⟨1, 300⟩, ⟨3, 700⟩, ⟨2, -1000⟩]⟩
-def falsch : Txn := ⟨[⟨1, 500⟩, ⟨2, -400⟩]⟩
+example (C : Chart) {s : State} {j : Journal} (hr : Reachable (impl C) s j) :
+    FloorsOk C (balance s) :=
+  floors_respected (correct C) hr
 
-#guard balanceOf [miete, split] 1 = 80300
-#guard balanceOf [miete, split] 2 = -81000
-#guard (post {} falsch).isNone
-#guard ((post {} miete).bind (post · split)).map (balance · 1) = some 80300
-#guard ((post {} miete).bind (post · split)).map (balance · 2) = some (-81000)
-#guard ((post {} miete).bind (post · split)).map (balance · 3) = some 700
-#guard ((post {} miete).bind (post · split)).map (balance · 99) = some 0
+/-- Beispiel-Kontenplan: 1 = Bank (Überziehung bis 500,00), 2 = Eigenkapital
+(keine Grenze), 3 = Kasse (nicht überziehbar). -/
+def beispielPlan : Chart where
+  accounts := [1, 2, 3]
+  nodup := by decide
+  floor := fun a => if a = 1 then some (-50000) else if a = 3 then some 0 else none
+  floor_nonpos := by
+    intro a m h
+    split at h
+    · cases h; decide
+    · split at h
+      · cases h; decide
+      · cases h
+
+def einlage : Txn := ⟨[⟨1, 100000⟩, ⟨2, -100000⟩]⟩      -- 1000,00 Einlage auf die Bank
+def abhebung : Txn := ⟨[⟨3, 20000⟩, ⟨1, -20000⟩]⟩       -- 200,00 Bank → Kasse
+def unausgeglichen : Txn := ⟨[⟨1, 500⟩, ⟨2, -400⟩]⟩
+def unbekannt : Txn := ⟨[⟨1, 500⟩, ⟨99, -500⟩]⟩         -- Konto 99 gibt es nicht
+def zuViel : Txn := ⟨[⟨3, 200000⟩, ⟨1, -200000⟩]⟩       -- Bank fiele auf -1000,00
+def kasseLeer : Txn := ⟨[⟨1, 30000⟩, ⟨3, -30000⟩]⟩      -- Kasse fiele auf -100,00
+
+def nach (ts : List Txn) : Option State :=
+  ts.foldlM (post beispielPlan) {}
+
+#guard (nach [einlage, abhebung]).map (balance · 1) = some 80000
+#guard (nach [einlage, abhebung]).map (balance · 3) = some 20000
+#guard (nach [unausgeglichen]).isNone
+#guard (nach [unbekannt]).isNone
+#guard (nach [einlage, zuViel]).isNone
+#guard (nach [einlage, abhebung, kasseLeer]).isNone
+-- Überziehung innerhalb der Grenze ist erlaubt: Bank auf -500,00
+#guard (nach [⟨[⟨3, 50000⟩, ⟨1, -50000⟩]⟩]).map (balance · 1) = some (-50000)
+-- Storno stellt die Salden wieder her
+#guard (nach [einlage, abhebung, abhebung.reverse]).map (balance · 1) = some 100000
+#guard (nach [einlage, abhebung, abhebung.reverse]).map (balance · 3) = some 0
+-- Storno kann an einer Untergrenze scheitern: Einlage ist schon teilweise abgehoben,
+-- die Bank fiele auf -1200,00
+#guard (nach [einlage, abhebung, abhebung, abhebung, einlage.reverse]).isNone
 
 end SoftLean.Ledger
