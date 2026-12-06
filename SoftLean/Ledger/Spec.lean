@@ -34,16 +34,43 @@ def Txn.total (t : Txn) : Int := (t.postings.map (·.amount)).sum
 /-- Eine Buchung ist ausgeglichen, wenn Soll = Haben, also die Summe 0 ist. -/
 def Txn.Balanced (t : Txn) : Prop := t.total = 0
 
-instance (t : Txn) : Decidable t.Balanced := inferInstanceAs (Decidable (t.total = 0))
-
 /-- Wirkung einer Buchung auf Konto `a`. -/
 def Txn.delta (t : Txn) (a : Account) : Int := sumFor t.postings a
+
+/-- Die Stornobuchung zu `t`: dieselben Zeilen mit umgekehrtem Vorzeichen. -/
+def Txn.reverse (t : Txn) : Txn :=
+  ⟨t.postings.map (fun p => ⟨p.account, -p.amount⟩)⟩
 
 /-- Das Journal: alle akzeptierten Buchungen in Reihenfolge. -/
 abbrev Journal := List Txn
 
 /-- Der Saldo eines Kontos laut Journal. Das ist die Referenzdefinition. -/
 def balanceOf (j : Journal) (a : Account) : Int := (j.map (·.delta a)).sum
+
+/-- Der Kontenplan: welche Konten es gibt und welche Untergrenze ihr Saldo hat.
+
+`floor a = some m` heißt: der Saldo von `a` darf nie unter `m` fallen
+(`some 0` = nicht überziehbar, `some (-50000)` = Überziehung bis 500,00).
+`floor a = none` heißt: keine Grenze. Eine Untergrenze über 0 ist nicht
+erlaubt, weil sonst schon das leere Hauptbuch ungültig wäre. -/
+structure Chart where
+  accounts : List Account
+  nodup : accounts.Nodup
+  floor : Account → Option Int
+  floor_nonpos : ∀ a m, floor a = some m → m ≤ 0
+
+/-- Die Salden `bal` halten alle Untergrenzen des Kontenplans ein. -/
+def FloorsOk (C : Chart) (bal : Account → Int) : Prop :=
+  ∀ a ∈ C.accounts, ∀ m, C.floor a = some m → m ≤ bal a
+
+/-- Eine Buchung `t` ist beim Journalstand `j` zulässig, wenn sie
+1. ausgeglichen ist,
+2. nur Konten aus dem Kontenplan anspricht,
+3. nach dem Verbuchen alle Untergrenzen eingehalten sind. -/
+structure Admissible (C : Chart) (j : Journal) (t : Txn) : Prop where
+  balanced : t.Balanced
+  known : ∀ p ∈ t.postings, p.account ∈ C.accounts
+  floors : FloorsOk C (balanceOf (j ++ [t]))
 
 /-- Die Schnittstelle, die eine Implementierung liefern muss. -/
 structure Impl where
@@ -63,13 +90,14 @@ inductive Reachable (I : Impl) : I.State → Journal → Prop
   | post {s s' : I.State} {j : Journal} {t : Txn} :
       Reachable I s j → I.post s t = some s' → Reachable I s' (j ++ [t])
 
-/-- **Die Spezifikation.** Eine Implementierung ist korrekt, wenn sie
-1. jede ausgeglichene Buchung annimmt,
-2. jede unausgeglichene Buchung ablehnt,
+/-- **Die Spezifikation.** Eine Implementierung ist für den Kontenplan `C`
+korrekt, wenn sie
+1. jede zulässige Buchung annimmt,
+2. jede unzulässige Buchung ablehnt,
 3. als Saldo immer genau den Saldo laut Journal liefert. -/
-structure Correct (I : Impl) : Prop where
-  accepts_balanced : ∀ {s j} (t : Txn), Reachable I s j → t.Balanced → (I.post s t).isSome
-  rejects_unbalanced : ∀ {s j} (t : Txn), Reachable I s j → ¬ t.Balanced → I.post s t = none
+structure Correct (C : Chart) (I : Impl) : Prop where
+  accepts : ∀ {s j} (t : Txn), Reachable I s j → Admissible C j t → (I.post s t).isSome
+  rejects : ∀ {s j} (t : Txn), Reachable I s j → ¬ Admissible C j t → I.post s t = none
   balance_eq : ∀ {s j}, Reachable I s j → ∀ a, I.balance s a = balanceOf j a
 
 end SoftLean.Ledger

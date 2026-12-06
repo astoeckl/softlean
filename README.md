@@ -20,16 +20,22 @@ Ein minimaler Kern für doppelte Buchführung in Lean 4, aufgeteilt nach Vertrau
 | [Proof.lean](SoftLean/Ledger/Proof.lean) | Beweis, dass die Implementierung die Spezifikation erfüllt | nein |
 | [Gate.lean](SoftLean/Ledger/Gate.lean) | Axiom-Audit und ausführbare Beispiele | nein |
 
+Der Kontenplan legt fest, welche Konten es gibt und welche Untergrenze ihr Saldo hat (nicht überziehbar, Überziehung bis zu einem Limit oder unbegrenzt). Eine Buchung ist zulässig, wenn sie ausgeglichen ist (Soll = Haben), nur Konten aus dem Kontenplan anspricht und danach alle Untergrenzen eingehalten sind.
+
 Die Spezifikation verlangt:
 
-1. Jede ausgeglichene Buchung (Soll = Haben) wird angenommen.
-2. Jede unausgeglichene Buchung wird abgelehnt.
+1. Jede zulässige Buchung wird angenommen.
+2. Jede unzulässige Buchung wird abgelehnt.
 3. Der abgefragte Saldo ist immer genau der Saldo laut Journal.
 
-Daraus folgen, für jede korrekte Implementierung bewiesen:
+Daraus folgen, für jede korrekte Implementierung und jeden Kontenplan bewiesen:
 
-- **Bilanzerhaltung:** In jedem erreichbaren Zustand ist die Summe der Salden aller beteiligten Konten 0.
+- **Bilanzerhaltung:** In jedem erreichbaren Zustand ist die Summe der Salden aller Konten 0.
+- **Untergrenzen halten:** In keinem erreichbaren Zustand liegt ein Konto unter seiner Untergrenze.
 - **Unbeteiligte Konten:** Eine Buchung ändert kein Konto, das in ihr nicht vorkommt.
+- **Storno:** Wird zu einer Buchung später ihre Stornobuchung verbucht, stehen alle Salden so, als hätte es die Buchung nie gegeben, egal was dazwischen gebucht wurde.
+
+Die Implementierung prüft Untergrenzen nur für die Konten, die eine Buchung berührt. Der Beweis zeigt, dass das zur Prüfung aller Konten gleichwertig ist.
 
 ## Bauen und prüfen
 
@@ -45,7 +51,7 @@ Das Gate schlägt fehl, wenn
 - ein Beweis nicht durchgeht oder eine Warnung auftritt,
 - ein geprüfter Satz von etwas anderem abhängt als den drei Standardaxiomen von Lean (`propext`, `Classical.choice`, `Quot.sound`).
 
-Das Demo-Programm verbucht zwei Buchungen und lehnt eine Fehlbuchung ab:
+Das Demo-Programm verbucht Buchungen gegen einen Beispiel-Kontenplan, lehnt drei unzulässige ab und storniert eine:
 
 ```bash
 lake exe demo
@@ -55,7 +61,9 @@ lake exe demo
 
 - Der Beweis gilt für die Lean-Definition, nicht für das kompilierte Binary. Compiler, Laufzeitumgebung und die C-Implementierung der Hashtabelle gehören zur Vertrauensbasis.
 - Ein Beweis ist nur so gut wie die Spezifikation. Ist sie falsch oder zu schwach, hilft er nicht.
-- Der Buchungskern ist bewusst klein: keine Währungen, keine Kontenarten, keine Überziehungsgrenzen, keine Stornos, keine Nebenläufigkeit, keine Persistenz.
+- Der Buchungskern ist bewusst klein: eine Währung, keine Kontenarten, keine Obergrenzen, keine Buchungsdaten oder Perioden, keine Nebenläufigkeit, keine Persistenz.
+- Der Kontenplan ist fest; Konten lassen sich im laufenden Betrieb nicht anlegen oder schließen.
+- Ein Storno ist eine gewöhnliche Buchung und kann an einer Untergrenze scheitern. Dass eine Stornobuchung zu einer bestimmten früheren Buchung gehört oder nur einmal verbucht wird, prüft der Kern nicht.
 
 ## Mitarbeiten
 
