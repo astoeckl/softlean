@@ -4,7 +4,7 @@ Formale Überprüfung von Software nach dem Vorbild von Lean und Mathlib, als Ve
 
 Die Idee: Eine KI darf beliebig unzuverlässig sein, solange ein kleiner, vertrauenswürdiger Kern prüft, dass ihr Programm die Spezifikation erfüllt. Der Mensch liest dann nicht mehr den Code, sondern nur noch die Spezifikation.
 
-Das ausführliche Konzept mit Sprachvergleich, Architektur und Risiken steht in [KONZEPT.md](KONZEPT.md).
+Das ausführliche Konzept mit Sprachvergleich, Architektur und Risiken steht in [KONZEPT.md](KONZEPT.md). Wie der Prototyp aufgebaut ist, was er beweist und wie man ihn benutzt und erweitert, beschreibt die [Dokumentation](docs/DOKUMENTATION.md).
 
 **Status:** früher Prototyp. Es gibt einen ersten verifizierten Baustein, keine Bibliothek.
 
