@@ -1,20 +1,20 @@
 import SoftLean.Audit
 import SoftLean.Ledger.Proof
 /-!
-# Buchungskern – Gate
+# Ledger core – gate
 
-Prüft beim Bauen: der Hauptsatz hat genau den Typ aus der Spezifikation,
-und weder er noch die Folgerungen hängen an unerlaubten Axiomen.
-Dazu ausführbare Beispiele als Plausibilitätsprüfung der Spezifikation.
+Checked at build time: the main theorem has exactly the type from the
+specification, and neither it nor the consequences depend on disallowed axioms.
+In addition, executable examples as a plausibility check of the specification.
 -/
 namespace SoftLean.Ledger
 
 example (C : Chart) : Correct C (impl C) := correct C
 
 #assert_axioms correct conservation floors_respected untouched journal_valid
-  reachable_of_post storno_cancels storno_einmal storno_gebunden reverse_balanced
+  reachable_of_post reversal_cancels reversal_once reversal_bound reverse_balanced
 
--- Die Folgerungen, auf die konkrete Implementierung angewandt
+-- The consequences, applied to the concrete implementation
 example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
     (C.accounts.map (balance s)).sum = 0 :=
   conservation (correct C) hr
@@ -23,9 +23,9 @@ example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
     FloorsOk C (balance s) :=
   floors_respected (correct C) hr
 
-/-- Beispiel-Kontenplan: 1 = Bank (Überziehung bis 500,00), 2 = Eigenkapital
-(keine Grenze), 3 = Kasse (nicht überziehbar). -/
-def beispielPlan : Chart where
+/-- Example chart: 1 = bank (overdraft up to 500.00), 2 = equity (no limit),
+3 = cash (no overdraft). -/
+def exampleChart : Chart where
   accounts := [1, 2, 3]
   nodup := by decide
   floor := fun a => if a = 1 then some (-50000) else if a = 3 then some 0 else none
@@ -37,43 +37,43 @@ def beispielPlan : Chart where
       · cases h; decide
       · cases h
 
-def einlage : Txn := ⟨[⟨1, 100000⟩, ⟨2, -100000⟩]⟩      -- 1000,00 Einlage auf die Bank
-def abhebung : Txn := ⟨[⟨3, 20000⟩, ⟨1, -20000⟩]⟩       -- 200,00 Bank → Kasse
-def unausgeglichen : Txn := ⟨[⟨1, 500⟩, ⟨2, -400⟩]⟩
-def unbekannt : Txn := ⟨[⟨1, 500⟩, ⟨99, -500⟩]⟩         -- Konto 99 gibt es nicht
-def zuViel : Txn := ⟨[⟨3, 200000⟩, ⟨1, -200000⟩]⟩       -- Bank fiele auf -1000,00
-def kasseLeer : Txn := ⟨[⟨1, 30000⟩, ⟨3, -30000⟩]⟩      -- Kasse fiele auf -100,00
+def deposit : Txn := ⟨[⟨1, 100000⟩, ⟨2, -100000⟩]⟩        -- 1000.00 paid into the bank
+def withdrawal : Txn := ⟨[⟨3, 20000⟩, ⟨1, -20000⟩]⟩       -- 200.00 bank → cash
+def unbalanced : Txn := ⟨[⟨1, 500⟩, ⟨2, -400⟩]⟩
+def unknownAccount : Txn := ⟨[⟨1, 500⟩, ⟨99, -500⟩]⟩      -- account 99 does not exist
+def tooMuch : Txn := ⟨[⟨3, 200000⟩, ⟨1, -200000⟩]⟩        -- bank would drop to -1000.00
+def cashEmpty : Txn := ⟨[⟨1, 30000⟩, ⟨3, -30000⟩]⟩        -- cash would drop to -100.00
 
-def nach (rs : List Request) : Option State :=
-  rs.foldlM (post beispielPlan) {}
+def run (rs : List Request) : Option State :=
+  rs.foldlM (post exampleChart) {}
 
-def b (t : Txn) : Request := .buchung t
+def tx (t : Txn) : Request := .txn t
 
-#guard (nach [b einlage, b abhebung]).map (balance · 1) = some 80000
-#guard (nach [b einlage, b abhebung]).map (balance · 3) = some 20000
-#guard (nach [b einlage, b abhebung]).map size = some 2
-#guard (nach [b unausgeglichen]).isNone
-#guard (nach [b unbekannt]).isNone
-#guard (nach [b einlage, b zuViel]).isNone
-#guard (nach [b einlage, b abhebung, b kasseLeer]).isNone
--- Überziehung innerhalb der Grenze ist erlaubt: Bank auf -500,00
-#guard (nach [b ⟨[⟨3, 50000⟩, ⟨1, -50000⟩]⟩]).map (balance · 1) = some (-50000)
+#guard (run [tx deposit, tx withdrawal]).map (balance · 1) = some 80000
+#guard (run [tx deposit, tx withdrawal]).map (balance · 3) = some 20000
+#guard (run [tx deposit, tx withdrawal]).map size = some 2
+#guard (run [tx unbalanced]).isNone
+#guard (run [tx unknownAccount]).isNone
+#guard (run [tx deposit, tx tooMuch]).isNone
+#guard (run [tx deposit, tx withdrawal, tx cashEmpty]).isNone
+-- an overdraft within the limit is allowed: bank at -500.00
+#guard (run [tx ⟨[⟨3, 50000⟩, ⟨1, -50000⟩]⟩]).map (balance · 1) = some (-50000)
 
--- Storno von Eintrag 1 (der Abhebung) stellt die Salden wieder her
-#guard (nach [b einlage, b abhebung, .storno 1]).map (balance · 1) = some 100000
-#guard (nach [b einlage, b abhebung, .storno 1]).map (balance · 3) = some 0
--- derselbe Eintrag lässt sich kein zweites Mal stornieren
-#guard (nach [b einlage, b abhebung, .storno 1, .storno 1]).isNone
--- auch nicht, wenn dazwischen anderes gebucht wurde
-#guard (nach [b einlage, b abhebung, .storno 1, b abhebung, .storno 1]).isNone
--- die zweite Abhebung (Eintrag 3) ist ein eigener Eintrag und stornierbar
-#guard (nach [b einlage, b abhebung, .storno 1, b abhebung, .storno 3]).isSome
--- eine Stornobuchung (Eintrag 2) lässt sich nicht selbst stornieren
-#guard (nach [b einlage, b abhebung, .storno 1, .storno 2]).isNone
--- einen Eintrag, den es nicht gibt, kann man nicht stornieren
-#guard (nach [b einlage, .storno 5]).isNone
--- Storno kann an einer Untergrenze scheitern: die Einlage (Eintrag 0) ist schon
--- teilweise abgehoben, die Bank fiele auf -1200,00
-#guard (nach [b einlage, b abhebung, b abhebung, b abhebung, .storno 0]).isNone
+-- reversing entry 1 (the withdrawal) restores the balances
+#guard (run [tx deposit, tx withdrawal, .reversal 1]).map (balance · 1) = some 100000
+#guard (run [tx deposit, tx withdrawal, .reversal 1]).map (balance · 3) = some 0
+-- the same entry cannot be reversed a second time
+#guard (run [tx deposit, tx withdrawal, .reversal 1, .reversal 1]).isNone
+-- not even if something else was posted in between
+#guard (run [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 1]).isNone
+-- the second withdrawal (entry 3) is an entry of its own and can be reversed
+#guard (run [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 3]).isSome
+-- a reversal entry (entry 2) cannot itself be reversed
+#guard (run [tx deposit, tx withdrawal, .reversal 1, .reversal 2]).isNone
+-- an entry that does not exist cannot be reversed
+#guard (run [tx deposit, .reversal 5]).isNone
+-- a reversal can fail at a floor: the deposit (entry 0) has already been partly
+-- withdrawn, the bank would drop to -1200.00
+#guard (run [tx deposit, tx withdrawal, tx withdrawal, tx withdrawal, .reversal 0]).isNone
 
 end SoftLean.Ledger

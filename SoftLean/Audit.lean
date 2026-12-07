@@ -1,11 +1,11 @@
 import Lean
 /-!
-# Axiom-Audit
+# Axiom audit
 
-`#assert_axioms thm₁ thm₂ …` schlägt fehl, wenn einer der Sätze von etwas
-anderem abhängt als den drei Standardaxiomen von Lean. Damit fallen
-`sorry` (`sorryAx`), `native_decide` (`Lean.ofReduceBool`, `Lean.trustCompiler`)
-und selbst eingeführte Axiome beim Bauen auf.
+`#assert_axioms thm₁ thm₂ …` fails if one of the theorems depends on anything
+other than Lean's three standard axioms. This makes `sorry` (`sorryAx`),
+`native_decide` (`Lean.ofReduceBool`, `Lean.trustCompiler`) and self-declared
+axioms show up at build time.
 -/
 open Lean Elab Command
 
@@ -19,7 +19,7 @@ elab "#assert_axioms " ids:ident+ : command => do
     let axs ← liftCoreM <| collectAxioms name
     let bad := axs.toList.filter (fun a => !allowedAxioms.contains a)
     unless bad.isEmpty do
-      throwErrorAt id "Axiom-Audit fehlgeschlagen: {name} hängt ab von {bad}"
-    logInfoAt id m!"Axiom-Audit ok: {name} {axs.toList}"
+      throwErrorAt id "axiom audit failed: {name} depends on {bad}"
+    logInfoAt id m!"axiom audit ok: {name} {axs.toList}"
 
 end SoftLean

@@ -1,20 +1,20 @@
 #!/bin/sh
-# Pre-Push-Hook: führt das SoftLean-Gate auf genau dem Commit aus, der gepusht wird
-# (nicht auf dem Arbeitsverzeichnis). Bricht den Push ab, wenn das Gate fehlschlägt.
+# Pre-push hook: runs the SoftLean gate on exactly the commit being pushed
+# (not on the working directory). Aborts the push if the gate fails.
 #
-# Aktivieren (einmal pro Klon):  git config core.hooksPath .githooks
+# Enable (once per clone):  git config core.hooksPath .githooks
 set -eu
 
 ZERO=0000000000000000000000000000000000000000
 while read -r local_ref local_sha remote_ref remote_sha; do
-  [ "$local_sha" = "$ZERO" ] && continue   # Branch wird gelöscht
+  [ "$local_sha" = "$ZERO" ] && continue   # branch is being deleted
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   git archive "$local_sha" | tar -x -C "$tmp"
-  echo "pre-push: Gate für $local_ref ($(git rev-parse --short "$local_sha"))" >&2
+  echo "pre-push: gate for $local_ref ($(git rev-parse --short "$local_sha"))" >&2
   if ! "$tmp/scripts/gate.sh" >"$tmp/gate.log" 2>&1; then
-    grep -E "error|GATE|Audit fehl|:[0-9]+:" "$tmp/gate.log" | head -20 >&2
-    echo "pre-push: Push abgebrochen." >&2
+    grep -E "error|GATE|audit failed|:[0-9]+:" "$tmp/gate.log" | head -20 >&2
+    echo "pre-push: push aborted." >&2
     exit 1
   fi
   rm -rf "$tmp"

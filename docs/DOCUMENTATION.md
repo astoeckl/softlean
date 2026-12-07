@@ -1,0 +1,413 @@
+# SoftLean – Documentation
+
+This documentation describes the current state of the prototype: how the repository is laid out, what the ledger core guarantees, how the gate works, and how to use and extend the core.
+
+The rationale for the approach (why Lean 4, which alternatives exist, where the project is heading) is in [CONCEPT.md](../CONCEPT.md). The [README](../README.md) gives a short introduction.
+
+## Contents
+
+1. [The trust model](#1-the-trust-model)
+2. [Repository layout](#2-repository-layout)
+3. [Setting up, building, checking](#3-setting-up-building-checking)
+4. [The ledger core: domain model](#4-the-ledger-core-domain-model)
+5. [The specification](#5-the-specification)
+6. [Proved theorems](#6-proved-theorems)
+7. [Implementation and proof](#7-implementation-and-proof)
+8. [The gate](#8-the-gate)
+9. [Using the core](#9-using-the-core)
+10. [Extending](#10-extending)
+11. [Limits of the guarantee](#11-limits-of-the-guarantee)
+12. [Glossary](#12-glossary)
+
+## 1. The trust model
+
+The code is organised around a single question: whom do you have to believe?
+
+| Part | Who writes it? | Who checks it? |
+|---|---|---|
+| Specification | a human, or an AI with human sign-off | **a human, by reading** |
+| Consequences (statements) | anyone | a human reads the statements, the Lean kernel checks the proofs |
+| Implementation | anyone, including an AI | the Lean kernel |
+| Proof | anyone, including an AI | the Lean kernel |
+
+So the implementation and the proof may be faulty, unreadable or from an unreliable source. If the kernel accepts the proof, the implementation satisfies the specification. A wrong proof is not accepted.
+
+What you have to believe is therefore:
+
+- the specification in [Spec.lean](../SoftLean/Ledger/Spec.lean), about 140 lines,
+- the Lean kernel and the three standard axioms `propext`, `Classical.choice`, `Quot.sound`,
+- that the [gate](#8-the-gate) has actually run,
+- for the running program, additionally the compiler and the runtime, see [limits](#11-limits-of-the-guarantee).
+
+## 2. Repository layout
+
+```text
+CONCEPT.md                    Concept: approach, choice of language, architecture, risks
+README.md                     Short introduction
+docs/DOCUMENTATION.md         this file
+lean-toolchain                pinned Lean version (v4.36.0)
+lakefile.toml                 Build description: library SoftLean, program demo
+SoftLean.lean                 Root of the library, imports all modules
+SoftLean/Audit.lean           the #assert_axioms command
+SoftLean/Ledger/Spec.lean     Specification of the ledger core   (trusted)
+SoftLean/Ledger/Theory.lean   Consequences of the specification
+SoftLean/Ledger/Impl.lean     Implementation                     (not trusted)
+SoftLean/Ledger/Proof.lean    Proof: implementation satisfies specification
+SoftLean/Ledger/Gate.lean     Axiom audit and executable examples
+Main.lean                     Demo program
+scripts/gate.sh               the gate
+.githooks/pre-push            runs the gate before every push
+.github/workflows/gate.yml    runs the gate on GitHub
+```
+
+The modules depend on each other like this:
+
+```text
+Spec ──► Theory
+  │
+  └────► Impl ──► Proof ──► Gate ◄── Audit
+```
+
+`Theory` does not know the implementation. Its theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
+
+The project uses only Lean itself and its standard library `Std`, no Mathlib.
+
+## 3. Setting up, building, checking
+
+You need [elan](https://github.com/leanprover/elan), Lean's version manager. elan picks the Lean version itself from `lean-toolchain`.
+
+Enable the pre-push hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Check everything (forbidden constructs, full rebuild, axiom audit, examples):
+
+```bash
+./scripts/gate.sh
+```
+
+Only build, without rebuilding from scratch:
+
+```bash
+lake build
+```
+
+Run the demo program:
+
+```bash
+lake exe demo
+```
+
+The output of the demo:
+
+```text
+0: deposit 1000.00 into the bank: posted
+1: withdrawal 200.00 to cash: posted
+unbalanced transaction: REJECTED
+transaction on unknown account 99: REJECTED
+withdrawal 2000.00 (over the limit): REJECTED
+2: reversal of entry 1: posted
+reversal of entry 1, second attempt: REJECTED
+reversal of the reversal entry (entry 2): REJECTED
+journal entries: 3
+account 1: 100000
+account 2: -100000
+account 3: 0
+sum: 0
+```
+
+## 4. The ledger core: domain model
+
+The core models double-entry bookkeeping in its simplest form.
+
+| Term | Lean name | Meaning |
+|---|---|---|
+| Account | `Account` | a natural number, the account number |
+| Posting | `Posting` | an amount on an account |
+| Transaction | `Txn` | several postings that belong together |
+| Journal entry | `Entry` | a posted transaction, plus, for reversal entries, the number of the reversed entry |
+| Journal | `Journal` | all accepted entries in order |
+| Chart of accounts | `Chart` | the existing accounts and their floors |
+| Request | `Request` | a transaction or the reversal of an entry |
+
+Some conventions:
+
+- **Amounts** are integers in the smallest currency unit (cents). Positive means debit, negative means credit. There is one currency.
+- **The number of a journal entry** is its position in the journal, starting at 0. The core assigns it itself; `size` returns the number the next entry will get.
+- **The floor** of an account is either an amount (`some m`: the balance must never drop below `m`) or absent (`none`: no limit). `some 0` means no overdraft, `some (-50000)` means overdraft up to 500.00. The chart does not allow a floor above 0, because otherwise the empty ledger would already be invalid.
+- **The chart of accounts is fixed.** It is a parameter of the core and does not change at run time.
+
+## 5. The specification
+
+The specification is contained entirely in [Spec.lean](../SoftLean/Ledger/Spec.lean). It contains no implementation and no proof. This section explains its parts in the order of the file; the file itself is always authoritative.
+
+### Balance according to the journal
+
+`balanceOf j a` is the balance of account `a`, computed as the sum of the effects of all journal entries on `a`. This is the reference every implementation is measured against. It is deliberately slow and obviously right.
+
+### Admissible transaction
+
+`Admissible C j t` says when the transaction `t` may be posted at journal `j`:
+
+1. `balanced`: The sum of its amounts is 0.
+2. `known`: Every posting names an account from the chart.
+3. `floors`: After posting, every account in the chart respects its floor.
+
+### Admissible request
+
+`Accepts C j r e` says when the request `r` is admissible, and at the same time fixes which entry `e` goes into the journal.
+
+- **Transaction `t`:** admissible if `t` is admissible. The entry is `t` without a reversal reference.
+- **Reversal of entry `i`:** admissible if
+  1. entry `i` exists,
+  2. it is not itself a reversal,
+  3. no entry in the journal already reverses it,
+  4. its reverse transaction is admissible.
+
+  The entry is the reverse of the original's transaction with a reference to `i`. The reverse transaction (`Txn.reverse`) has the same postings with the sign flipped.
+
+For a reversal the caller supplies only the number. Which amounts are reversed is determined by the journal entry alone.
+
+### Interface of the implementation
+
+`Impl` describes what an implementation has to provide: a freely chosen state type, the empty ledger and three operations.
+
+| Operation | Type | Meaning |
+|---|---|---|
+| `post` | `State → Request → Option State` | execute a request; `none` means rejected |
+| `balance` | `State → Account → Int` | query a balance |
+| `size` | `State → Nat` | number of journal entries |
+
+The specification says nothing about the internal structure of the state. Whether the implementation stores a journal is its own business.
+
+### Reachable states
+
+`Reachable C I s j` connects a state `s` of the implementation with a journal `j`: `s` arose from the empty ledger through admissible requests, and `j` is the journal that resulted according to the specification.
+
+The journal here is an imagined log alongside the implementation. It serves as the yardstick and does not have to occur in the implementation.
+
+### Correctness
+
+`Correct C I` is the actual specification. An implementation `I` is correct for the chart `C` if in every reachable state:
+
+1. `accepts`: Every admissible request is accepted.
+2. `rejects`: Every inadmissible request is rejected.
+3. `balance_eq`: The balance returned is the balance according to the journal.
+4. `size_eq`: The size returned is the length of the journal.
+
+Points 1 and 2 together fix the behaviour of `post` completely: the implementation has no leeway in what it accepts.
+
+### What to look for when reviewing
+
+A specification can be wrong in two ways, and no proof notices either:
+
+- **Too weak:** It allows behaviour that is wrong in the domain. The question when reading `Admissible` and `Accepts` is: is a condition missing?
+- **Too strong or unsatisfiable:** It forbids legitimate behaviour. The executable examples in [Gate.lean](../SoftLean/Ledger/Gate.lean) help against this; they show that typical sequences do go through.
+
+## 6. Proved theorems
+
+All theorems are in [Theory.lean](../SoftLean/Ledger/Theory.lean), the main theorem in [Proof.lean](../SoftLean/Ledger/Proof.lean). Each is checked by the kernel and covered by the axiom audit.
+
+### Main theorem
+
+| Theorem | Statement |
+|---|---|
+| `correct` | For every chart `C`, the implementation `impl C` is correct: `Correct C (impl C)`. |
+
+### Consequences for every correct implementation
+
+These theorems assume `Correct C I` and talk about what the implementation returns.
+
+| Theorem | Statement |
+|---|---|
+| `conservation` | In every reachable state, the balances of all accounts in the chart sum to 0. |
+| `floors_respected` | In no reachable state is an account below its floor. |
+| `untouched` | An accepted request does not change the balance of any account that does not occur in its entry. |
+| `reachable_of_post` | If the implementation accepts a request in a reachable state, then the request was admissible, and the resulting state is reachable. |
+
+`reachable_of_post` closes a gap that is easy to miss. "Reachable" is defined via admissibility in the specification. The theorem shows that a correct implementation cannot produce any other states at all. The other theorems therefore hold for everything that really occurs in operation.
+
+### Statements about every reachable journal
+
+These theorems do not need correctness; they follow from the definition of "reachable" alone.
+
+| Theorem | Statement |
+|---|---|
+| `journal_valid` | Every entry is balanced and names only accounts in the chart; the journal balances respect all floors. |
+| `reversal_once` | Every entry has at most one reversal entry. |
+| `reversal_bound` | Every reversal entry refers to an earlier entry that is not itself a reversal, and contains exactly the reverse of its transaction. |
+
+### Pure calculation rules
+
+| Theorem | Statement |
+|---|---|
+| `reverse_balanced` | The reverse of a balanced transaction is balanced. |
+| `reversal_cancels` | If the reverse of an entry appears later in the journal, all balances are as if neither existed, whatever was posted in between. |
+
+## 7. Implementation and proof
+
+Nobody has to read this section in order to trust the guarantee. It helps if you want to change the implementation.
+
+### Implementation
+
+[Impl.lean](../SoftLean/Ledger/Impl.lean) deliberately deviates from the specification in three places in order to be faster:
+
+| Specification | Implementation |
+|---|---|
+| Balance = sum over the whole journal | balances in a hash map, updated with every transaction |
+| Check the floors of all accounts | check only the accounts the transaction touches |
+| Search the journal for an earlier reversal | look up reversed numbers in a hash set |
+
+The state consists of these three parts: `balances`, `journal` (as an array, for access by number) and `reversed`.
+
+### Proof idea
+
+[Proof.lean](../SoftLean/Ledger/Proof.lean) introduces an invariant `Inv C s j` that ties the state `s` to the journal `j`:
+
+| Field | Statement |
+|---|---|
+| `bal` | The hash map returns the journal balance for every account. |
+| `floors` | The journal balances respect all floors. |
+| `journal` | The stored journal is `j`. |
+| `reversed` | A number is in the hash set exactly if some entry in `j` reverses it. |
+
+The proof proceeds in three steps:
+
+1. `impl_inv`: The invariant holds in every reachable state.
+2. `post_of_accepts` and `accepts_of_post`: Under the invariant, `post` accepts exactly the admissible requests.
+3. `correct`: The four points of `Correct` follow from both.
+
+That it suffices to check only the touched accounts is due to `floors`: all other accounts already respected their floor before and do not change.
+
+## 8. The gate
+
+The gate is where "there is a proof" turns into "the proof was checked and bypasses nothing". It consists of [scripts/gate.sh](../scripts/gate.sh) and [Gate.lean](../SoftLean/Ledger/Gate.lean).
+
+### What it checks
+
+1. **Forbidden constructs in the source.** A text search over all Lean files triggers on `sorry`, `native_decide`, `unsafe`, `implemented_by`, `@[extern`, `@[csimp`, custom `axiom` declarations, `partial def`, `debug.skipKernelTC` and disabled linters. These are the known ways to slip something past the kernel unchecked, or to give the compiler different code than the proof.
+2. **Full rebuild.** The build directory is deleted and everything is rebuilt. Every warning counts as an error.
+3. **Type of the main theorem.** `Gate.lean` requires that `correct` proves exactly the statement `Correct C (impl C)`.
+4. **Axiom audit.** `#assert_axioms` from [Audit.lean](../SoftLean/Audit.lean) aborts the build if one of the named theorems depends on anything other than the three standard axioms. This also catches a loophole that comes in through a detour or a dependency and that the text search does not see.
+5. **Executable examples.** 16 `#guard` lines compute concrete sequences against an example chart of accounts. They prove nothing new, but show that the specification admits and rejects what is expected.
+
+### Where it runs
+
+| Place | Trigger | Effect |
+|---|---|---|
+| locally | `./scripts/gate.sh` | feedback while developing |
+| pre-push hook | `git push` | checks the commit being pushed, not the working directory; aborts the push |
+| GitHub Actions | pull request, push to `main` | the `gate` check; without it nothing can be merged into `main` |
+
+The hook can be bypassed locally, the check on GitHub cannot: `main` accepts no direct pushes, not even from administrators.
+
+### What it does not check
+
+- Whether the specification is right in the domain. That remains a human's job.
+- Theorems that are not in the `#assert_axioms` list. A new theorem has to be added there, otherwise only the text search applies to it.
+- The text search is coarse. It also triggers if one of the words occurs in a comment. That is intended: better a false alarm than a gap.
+
+## 9. Using the core
+
+The core is a Lean library. You define a chart of accounts, call `post`, and can apply the theorems to your own chart.
+
+```lean
+import SoftLean
+open SoftLean.Ledger
+
+/-- Two accounts: 10 = current account (no overdraft), 20 = revenue (no limit). -/
+def myChart : Chart where
+  accounts := [10, 20]
+  nodup := by decide
+  floor := fun a => if a = 10 then some 0 else none
+  floor_nonpos := by
+    intro a m h
+    split at h
+    · cases h; decide
+    · cases h
+
+def payment : Txn := ⟨[⟨10, 2500⟩, ⟨20, -2500⟩]⟩   -- 25.00 revenue into the current account
+
+def sequence : Option State := do
+  let s ← post myChart {} (.txn payment)   -- entry 0
+  let s ← post myChart s (.reversal 0)     -- entry 1
+  return s
+
+#guard sequence.map (balance · 10) = some 0
+#guard sequence.map size = some 2
+#guard (sequence.bind (post myChart · (.reversal 0))).isNone   -- no second reversal
+
+-- conservation for your own chart, without a new proof
+example {s : State} {j : Journal} (hr : Reachable myChart (impl myChart) s j) :
+    (myChart.accounts.map (balance s)).sum = 0 :=
+  conservation (correct myChart) hr
+```
+
+A chart comes with two proof obligations: `nodup` (no account occurs twice) and `floor_nonpos` (no floor is above 0). For a concrete chart, Lean discharges both by computation, as in the example.
+
+On rejection, `post` returns `none` without a reason. If you need the reason, you currently have to determine it yourself.
+
+## 10. Extending
+
+### Adding a domain requirement
+
+The order is always the same, and it starts with the specification:
+
+1. **Change the specification** in `Spec.lean`. This is the step that needs human sign-off.
+2. **State consequences** in `Theory.lean`: what should follow from the new rule? If an expected property cannot be proved, the specification is usually too weak.
+3. **Adapt the implementation** in `Impl.lean`.
+4. **Update the proof** in `Proof.lean`, usually via a new field of the invariant.
+5. **Extend the gate** in `Gate.lean`: add new theorems to `#assert_axioms`, add examples for the new case and for its rejection.
+6. Run `./scripts/gate.sh` and open a pull request.
+
+Steps 3 and 4 are the ones an AI can take over without having to be trusted.
+
+### Replacing the implementation
+
+A different implementation needs its own file with a value of type `Impl` and a proof of `Correct C` for it. The theorems from `Theory.lean` then hold without further work, because they only assume `Correct`.
+
+### Adding a new building block
+
+A new building block follows the same pattern in its own directory `SoftLean/<Name>/` with the five files `Spec`, `Theory`, `Impl`, `Proof`, `Gate`, registered in `SoftLean.lean`. The `#assert_axioms` command is not tied to the ledger core.
+
+### Rules for contributions
+
+- Changes come through a pull request; the `gate` check must be green.
+- None of the forbidden constructs, not even temporarily on `main`.
+- A change to `Spec.lean` is called out explicitly in the pull request, so that someone reads it.
+
+## 11. Limits of the guarantee
+
+### What is proved and what is not
+
+What is proved is a statement about the Lean definition of the implementation. In terms of the guarantee levels from [CONCEPT.md](../CONCEPT.md), this is level S3. It is not proved that the compiled program behaves the same way: the compiler, the runtime and the parts of the hash map written in C belong to the trusted base.
+
+Also outside the proof are running time and memory use, behaviour when memory runs out, and everything built around the core, such as input and output.
+
+### What the ledger core cannot do
+
+- one currency, no account types, no upper limits
+- no posting dates, periods or closings
+- no opening or closing of accounts at run time
+- no concurrency and no persistence
+- full reversal only; a reversal entry cannot itself be reversed
+
+### Known peculiarities
+
+- A reversal can fail at a floor if the money has already been moved on.
+- Submitting a reverse transaction by hand as an ordinary transaction bypasses the reversal rules. The core cannot tell it apart from a legitimate counter-entry.
+
+## 12. Glossary
+
+| Term | Meaning |
+|---|---|
+| Axiom audit | check of which axioms a theorem depends on; here via `#assert_axioms` |
+| Gate | the overall check that must pass before code reaches `main` |
+| Invariant | a statement that holds in every reachable state; in the proof, the link between state and journal |
+| Kernel | the small part of Lean that checks proofs; it alone has to be believed |
+| Loophole | a language construct by which something counts as proved without being checked by the kernel, such as `sorry` |
+| Specification | the formal statement of what a correct program is |
+| Standard axioms | `propext`, `Classical.choice`, `Quot.sound`; the basic assumptions customary in Lean |
+| Trusted base | everything that has to be right for the guarantee to hold, without being checked itself |
