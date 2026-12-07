@@ -34,7 +34,7 @@ So the implementation and the proof may be faulty, unreadable or from an unrelia
 
 What you have to believe is therefore:
 
-- the specification in [Spec.lean](../SoftLean/Ledger/Spec.lean), about 140 lines,
+- the specification in [Spec.lean](../SoftLean/Ledger/Spec.lean), about 190 lines,
 - the Lean kernel and the three standard axioms `propext`, `Classical.choice`, `Quot.sound`,
 - that the [gate](#8-the-gate) has actually run,
 - for the running program, additionally the compiler and the runtime, see [limits](#11-limits-of-the-guarantee).
@@ -105,13 +105,17 @@ The output of the demo:
 ```text
 0: deposit 1000.00 into the bank: posted
 1: withdrawal 200.00 to cash: posted
-unbalanced transaction: REJECTED
-transaction on unknown account 99: REJECTED
-withdrawal 2000.00 (over the limit): REJECTED
+unbalanced transaction: REJECTED (debit and credit differ)
+transaction on unknown account 99: REJECTED (account 99 is not in the chart)
+withdrawal 2000.00 (over the limit): REJECTED (account 1 would drop below its floor)
 2: reversal of entry 1: posted
-reversal of entry 1, second attempt: REJECTED
-reversal of the reversal entry (entry 2): REJECTED
+reversal of entry 1, second attempt: REJECTED (the entry has already been reversed)
+reversal of the reversal entry (entry 2): REJECTED (the entry is itself a reversal)
+reversal of entry 7: REJECTED (no such journal entry)
 journal entries: 3
+  entry 0: transaction, 2 postings
+  entry 1: transaction, 2 postings
+  entry 2: reversal of entry 1, 2 postings
 account 1: 100000
 account 2: -100000
 account 3: 0
@@ -131,6 +135,7 @@ The core models double-entry bookkeeping in its simplest form.
 | Journal | `Journal` | all accepted entries in order |
 | Chart of accounts | `Chart` | the existing accounts and their floors |
 | Request | `Request` | a transaction or the reversal of an entry |
+| Reason | `Reason` | why a request was rejected |
 
 Some conventions:
 
@@ -170,15 +175,33 @@ The specification is contained entirely in [Spec.lean](../SoftLean/Ledger/Spec.l
 
 For a reversal the caller supplies only the number. Which amounts are reversed is determined by the journal entry alone.
 
+### Rejection reasons
+
+`Reason` lists the six reasons for which a request can be rejected.
+
+| Reason | Applies if |
+|---|---|
+| `unbalanced` | the amounts of the transaction do not sum to 0 |
+| `unknownAccount a` | the transaction has a posting on `a`, and `a` is not in the chart |
+| `belowFloor a` | `a` is in the chart and would end up below its floor |
+| `noSuchEntry` | there is no journal entry with the given number |
+| `isReversal` | the entry to be reversed is itself a reversal |
+| `alreadyReversed` | some entry in the journal already reverses it |
+
+`TxnViolates C j t ρ` says that reason `ρ` truly applies to the transaction `t`; these are the first three rows. `Justified C j r ρ` says the same for a whole request: for a transaction it is `TxnViolates`, for a reversal it is one of the last three rows or a violation by the reverse transaction.
+
+If several reasons apply, each of them is justified. The specification does not prescribe which one an implementation reports.
+
 ### Interface of the implementation
 
-`Impl` describes what an implementation has to provide: a freely chosen state type, the empty ledger and three operations.
+`Impl` describes what an implementation has to provide: a freely chosen state type, the empty ledger and four operations.
 
 | Operation | Type | Meaning |
 |---|---|---|
-| `post` | `State → Request → Option State` | execute a request; `none` means rejected |
+| `post` | `State → Request → Except Reason State` | execute a request; `.error ρ` means rejected for reason `ρ` |
 | `balance` | `State → Account → Int` | query a balance |
 | `size` | `State → Nat` | number of journal entries |
+| `entry` | `State → Nat → Option Entry` | read the journal entry with a given number |
 
 The specification says nothing about the internal structure of the state. Whether the implementation stores a journal is its own business.
 
@@ -193,17 +216,19 @@ The journal here is an imagined log alongside the implementation. It serves as t
 `Correct C I` is the actual specification. An implementation `I` is correct for the chart `C` if in every reachable state:
 
 1. `accepts`: Every admissible request is accepted.
-2. `rejects`: Every inadmissible request is rejected.
-3. `balance_eq`: The balance returned is the balance according to the journal.
-4. `size_eq`: The size returned is the length of the journal.
+2. `rejects`: Every inadmissible request is rejected with some reason.
+3. `reason_valid`: A reported reason truly applies (`Justified`).
+4. `balance_eq`: The balance returned is the balance according to the journal.
+5. `size_eq`: The size returned is the length of the journal.
+6. `entry_eq`: Reading entry `i` returns exactly entry `i` of the journal.
 
-Points 1 and 2 together fix the behaviour of `post` completely: the implementation has no leeway in what it accepts.
+Points 1 and 2 together fix completely which requests `post` accepts: the implementation has no leeway there. Its only freedom is which of several applicable reasons it reports.
 
 ### What to look for when reviewing
 
 A specification can be wrong in two ways, and no proof notices either:
 
-- **Too weak:** It allows behaviour that is wrong in the domain. The question when reading `Admissible` and `Accepts` is: is a condition missing?
+- **Too weak:** It allows behaviour that is wrong in the domain. The question when reading `Admissible` and `Accepts` is: is a condition missing? For `TxnViolates` and `Justified` the question is: does each reason say what its name promises?
 - **Too strong or unsatisfiable:** It forbids legitimate behaviour. The executable examples in [Gate.lean](../SoftLean/Ledger/Gate.lean) help against this; they show that typical sequences do go through.
 
 ## 6. Proved theorems
@@ -239,6 +264,16 @@ These theorems do not need correctness; they follow from the definition of "reac
 | `reversal_once` | Every entry has at most one reversal entry. |
 | `reversal_bound` | Every reversal entry refers to an earlier entry that is not itself a reversal, and contains exactly the reverse of its transaction. |
 
+### Rejection reasons
+
+The first two theorems are about the specification alone. They show that the reasons fit the admissibility rules, which is a check on the specification itself.
+
+| Theorem | Statement |
+|---|---|
+| `Justified.not_accepts` | A request to which a reason applies is not admissible. |
+| `exists_reason` | Every inadmissible request has a reason that applies. |
+| `error_not_accepts` | If a correct implementation reports a reason, the request was not admissible. |
+
 ### Pure calculation rules
 
 | Theorem | Statement |
@@ -262,6 +297,8 @@ Nobody has to read this section in order to trust the guarantee. It helps if you
 
 The state consists of these three parts: `balances`, `journal` (as an array, for access by number) and `reversed`.
 
+When a transaction fails the check, `explain` determines the reason: the first violated condition in the order balanced, known accounts, floors. For a reversal, the order is: entry exists, is not a reversal, has not been reversed, reverse transaction passes the check.
+
 ### Proof idea
 
 [Proof.lean](../SoftLean/Ledger/Proof.lean) introduces an invariant `Inv C s j` that ties the state `s` to the journal `j`:
@@ -277,7 +314,8 @@ The proof proceeds in three steps:
 
 1. `impl_inv`: The invariant holds in every reachable state.
 2. `post_of_accepts` and `accepts_of_post`: Under the invariant, `post` accepts exactly the admissible requests.
-3. `correct`: The four points of `Correct` follow from both.
+3. `justified_of_post`: Under the invariant, a reported reason truly applies.
+4. `correct`: The six points of `Correct` follow from these.
 
 That it suffices to check only the touched accounts is due to `floors`: all other accounts already respected their floor before and do not change.
 
@@ -291,7 +329,7 @@ The gate is where "there is a proof" turns into "the proof was checked and bypas
 2. **Full rebuild.** The build directory is deleted and everything is rebuilt. Every warning counts as an error.
 3. **Type of the main theorem.** `Gate.lean` requires that `correct` proves exactly the statement `Correct C (impl C)`.
 4. **Axiom audit.** `#assert_axioms` from [Audit.lean](../SoftLean/Audit.lean) aborts the build if one of the named theorems depends on anything other than the three standard axioms. This also catches a loophole that comes in through a detour or a dependency and that the text search does not see.
-5. **Executable examples.** 16 `#guard` lines compute concrete sequences against an example chart of accounts. They prove nothing new, but show that the specification admits and rejects what is expected.
+5. **Executable examples.** 18 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection. They prove nothing new, but show that the specification admits and rejects what is expected.
 
 ### Where it runs
 
@@ -330,14 +368,20 @@ def myChart : Chart where
 
 def payment : Txn := ⟨[⟨10, 2500⟩, ⟨20, -2500⟩]⟩   -- 25.00 revenue into the current account
 
-def sequence : Option State := do
+def sequence : Except Reason State := do
   let s ← post myChart {} (.txn payment)   -- entry 0
   let s ← post myChart s (.reversal 0)     -- entry 1
   return s
 
-#guard sequence.map (balance · 10) = some 0
-#guard sequence.map size = some 2
-#guard (sequence.bind (post myChart · (.reversal 0))).isNone   -- no second reversal
+#guard sequence.toOption.map (balance · 10) = some 0
+#guard sequence.toOption.map size = some 2
+
+-- a second reversal is rejected, with the reason
+def again : Except Reason State := do
+  let s ← sequence
+  post myChart s (.reversal 0)
+
+#guard (match again with | .error .alreadyReversed => true | _ => false)
 
 -- conservation for your own chart, without a new proof
 example {s : State} {j : Journal} (hr : Reachable myChart (impl myChart) s j) :
@@ -347,7 +391,7 @@ example {s : State} {j : Journal} (hr : Reachable myChart (impl myChart) s j) :
 
 A chart comes with two proof obligations: `nodup` (no account occurs twice) and `floor_nonpos` (no floor is above 0). For a concrete chart, Lean discharges both by computation, as in the example.
 
-On rejection, `post` returns `none` without a reason. If you need the reason, you currently have to determine it yourself.
+On rejection, `post` returns `.error ρ` with a reason `ρ` that is proved to apply. Turning the reason into a message for a user is up to the caller; the demo program shows one way.
 
 ## 10. Extending
 
@@ -397,6 +441,7 @@ Also outside the proof are running time and memory use, behaviour when memory ru
 ### Known peculiarities
 
 - A reversal can fail at a floor if the money has already been moved on.
+- If several reasons apply to a rejected request, only one is reported, and the specification does not fix which.
 - Submitting a reverse transaction by hand as an ordinary transaction bypasses the reversal rules. The core cannot tell it apart from a legitimate counter-entry.
 
 ## 12. Glossary

@@ -82,12 +82,12 @@ theorem Accepts.admissible {C : Chart} {j : Journal} {r : Request} {e : Entry}
 /-- Whatever a correct implementation accepts was admissible. So the states
 reachable in the sense of the specification are exactly those that can occur. -/
 theorem reachable_of_post {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.State}
-    {j : Journal} {r : Request} (hr : Reachable C I s j) (hp : I.post s r = some s') :
+    {j : Journal} {r : Request} (hr : Reachable C I s j) (hp : I.post s r = .ok s') :
     ∃ e, Accepts C j r e ∧ Reachable C I s' (j ++ [e]) := by
   refine Classical.byContradiction fun hn => ?_
   have hno : ∀ e, ¬ Accepts C j r e := fun e he => hn ⟨e, he, Reachable.step hr hp he⟩
-  have := hc.rejects r hr hno
-  simp [this] at hp
+  obtain ⟨ρ, hρ⟩ := hc.rejects r hr hno
+  simp [hρ] at hp
 
 /-- A reachable journal contains only balanced transactions on known accounts,
 and its balances respect all floors. -/
@@ -151,12 +151,96 @@ theorem floors_respected {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State}
 
 /-- **Accounts not involved stay unchanged.** -/
 theorem untouched {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.State} {j : Journal}
-    {r : Request} {e : Entry} (hr : Reachable C I s j) (hp : I.post s r = some s')
+    {r : Request} {e : Entry} (hr : Reachable C I s j) (hp : I.post s r = .ok s')
     (he : Accepts C j r e) (a : Account) (ha : ∀ p ∈ e.txn.postings, p.account ≠ a) :
     I.balance s' a = I.balance s a := by
   have hz : e.txn.delta a = 0 := sumFor_eq_zero _ _ ha
   rw [hc.balance_eq (Reachable.step hr hp he) a, hc.balance_eq hr a, balanceOf_append, hz]
   simp
+
+/-! ## Rejection reasons -/
+
+/-- A transaction to which a reason applies is not admissible. -/
+theorem TxnViolates.not_admissible {C : Chart} {j : Journal} {t : Txn} {ρ : Reason}
+    (h : TxnViolates C j t ρ) : ¬ Admissible C j t := by
+  intro ha
+  cases h with
+  | unbalanced hb => exact hb ha.balanced
+  | unknownAccount p hp hn => exact hn (ha.known p hp)
+  | belowFloor a m hmem hm hlt =>
+    have : m ≤ balanceOf j a + t.delta a := ha.floors a hmem m hm
+    omega
+
+/-- **Reasons are sound.** A request to which a reason applies is not admissible.
+So no request can be both accepted and justifiably rejected. -/
+theorem Justified.not_accepts {C : Chart} {j : Journal} {r : Request} {ρ : Reason}
+    (h : Justified C j r ρ) : ∀ e, ¬ Accepts C j r e := by
+  intro e he
+  cases h with
+  | txn t ρ hv =>
+    cases he with
+    | txn _ ha => exact hv.not_admissible ha
+  | noSuchEntry i hn =>
+    cases he with
+    | reversal _ o hget _ _ _ => simp [hn] at hget
+  | isReversal i o hget hne =>
+    cases he with
+    | reversal _ o' hget' hnone _ _ =>
+      have : o = o' := by simpa [hget] using hget'
+      subst this
+      exact hne hnone
+  | alreadyReversed i e' hmem hrev =>
+    cases he with
+    | reversal _ o _ _ hfresh _ => exact hfresh e' hmem hrev
+  | reversal i o ρ hget hv =>
+    cases he with
+    | reversal _ o' hget' _ _ ha =>
+      have : o = o' := by simpa [hget] using hget'
+      subst this
+      exact hv.not_admissible ha
+
+/-- A transaction that is not admissible has a reason. -/
+theorem exists_violation {C : Chart} {j : Journal} {t : Txn}
+    (h : ¬ Admissible C j t) : ∃ ρ, TxnViolates C j t ρ := by
+  refine Classical.byContradiction fun hn => h ⟨?_, ?_, ?_⟩
+  · exact Classical.byContradiction fun hb => hn ⟨_, .unbalanced hb⟩
+  · intro p hp
+    exact Classical.byContradiction fun hk => hn ⟨_, .unknownAccount p hp hk⟩
+  · intro a ha m hm
+    show m ≤ balanceOf j a + t.delta a
+    exact Classical.byContradiction fun hlt =>
+      hn ⟨_, .belowFloor a m ha hm (by omega)⟩
+
+/-- **Reasons are complete.** Every inadmissible request has a reason that
+applies. The reasons of the specification cover every rejection. -/
+theorem exists_reason {C : Chart} {j : Journal} {r : Request}
+    (h : ∀ e, ¬ Accepts C j r e) : ∃ ρ, Justified C j r ρ := by
+  cases r with
+  | txn t =>
+    have hna : ¬ Admissible C j t := fun ha => h _ (.txn t ha)
+    obtain ⟨ρ, hv⟩ := exists_violation hna
+    exact ⟨ρ, .txn t ρ hv⟩
+  | reversal i =>
+    cases hget : j[i]? with
+    | none => exact ⟨_, .noSuchEntry i hget⟩
+    | some o =>
+      refine Classical.byContradiction fun hn => ?_
+      have hnone : o.reversalOf = none :=
+        Classical.byContradiction fun hne => hn ⟨_, .isReversal i o hget hne⟩
+      have hfresh : ∀ e ∈ j, e.reversalOf ≠ some i :=
+        fun e he hrev => hn ⟨_, .alreadyReversed i e he hrev⟩
+      have hadm : Admissible C j o.txn.reverse :=
+        Classical.byContradiction fun hna => by
+          obtain ⟨ρ, hv⟩ := exists_violation hna
+          exact hn ⟨ρ, .reversal i o ρ hget hv⟩
+      exact h _ (.reversal i o hget hnone hfresh hadm)
+
+/-- A correct implementation reports a reason only for requests that are not
+admissible. -/
+theorem error_not_accepts {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State}
+    {j : Journal} {r : Request} {ρ : Reason} (hr : Reachable C I s j)
+    (hp : I.post s r = .error ρ) : ∀ e, ¬ Accepts C j r e :=
+  (hc.reason_valid r ρ hr hp).not_accepts
 
 /-! ## Reversal -/
 
