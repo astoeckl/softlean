@@ -63,7 +63,7 @@ structure Inv (C : Chart) (s : State) (j : Journal) : Prop where
 
 theorem tryTxn_some {C : Chart} {s : State} {j : Journal} {t : Txn} (h : Inv C s j)
     (ha : Admissible C j t) (ref : Option Nat) :
-    ∃ s', tryTxn C s t ref = some s' ∧ Inv C s' (j ++ [⟨t, ref⟩]) := by
+    ∃ s', tryTxn C s t ref = .ok s' ∧ Inv C s' (j ++ [⟨t, ref⟩]) := by
   have hc : check C s t = true := (check_iff C s j t h.bal h.floors).mpr ha
   refine ⟨{ balances := t.postings.foldl applyPosting s.balances
             journal := s.journal.push ⟨t, ref⟩
@@ -90,17 +90,67 @@ theorem tryTxn_some {C : Chart} {s : State} {j : Journal} {t : Txn} (h : Inv C s
         exact Or.inl hs
 
 theorem tryTxn_adm {C : Chart} {s s' : State} {j : Journal} {t : Txn} {ref : Option Nat}
-    (h : Inv C s j) (hp : tryTxn C s t ref = some s') : Admissible C j t := by
+    (h : Inv C s j) (hp : tryTxn C s t ref = .ok s') : Admissible C j t := by
   unfold tryTxn at hp
   split at hp
   · rename_i hc
     exact (check_iff C s j t h.bal h.floors).mp hc
   · cases hp
 
+/-- The reason computed by `explain` truly applies whenever `check` fails. -/
+theorem explain_valid {C : Chart} {s : State} {j : Journal} {t : Txn}
+    (hbal : ∀ a, balance s a = balanceOf j a) (hc : ¬ check C s t = true) :
+    TxnViolates C j t (explain C s t) := by
+  have hnew : ∀ a, (t.postings.foldl applyPosting s.balances).getD a 0
+      = balanceOf j a + t.delta a := by
+    intro a
+    rw [foldl_applyPosting, ← hbal a]
+    rfl
+  unfold explain
+  split
+  · rename_i htot
+    split
+    · rename_i p hp
+      have hq := List.find?_some hp
+      exact .unknownAccount p (List.mem_of_find?_eq_some hp) (by simpa using hq)
+    · rename_i hnone
+      split
+      · rename_i p hp
+        have hq := List.find?_some hp
+        have hknown : p.account ∈ C.accounts := by
+          have := List.find?_eq_none.mp hnone p (List.mem_of_find?_eq_some hp)
+          simpa using this
+        have hf : floorOk C p.account (balanceOf j p.account + t.delta p.account) = false := by
+          rw [← hnew]; simpa using hq
+        unfold floorOk at hf
+        split at hf
+        · cases hf
+        · rename_i m hm
+          exact .belowFloor p.account m hknown hm (by simpa using hf)
+      · rename_i hnone2
+        refine absurd ?_ hc
+        simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
+        refine ⟨htot, fun p hp => ?_⟩
+        have h1 := List.find?_eq_none.mp hnone p hp
+        have h2 := List.find?_eq_none.mp hnone2 p hp
+        exact ⟨by simpa using h1, by simpa using h2⟩
+  · rename_i htot
+    exact .unbalanced htot
+
+theorem tryTxn_error {C : Chart} {s : State} {j : Journal} {t : Txn} {ref : Option Nat}
+    {ρ : Reason} (h : Inv C s j) (hp : tryTxn C s t ref = .error ρ) :
+    TxnViolates C j t ρ := by
+  unfold tryTxn at hp
+  split at hp
+  · cases hp
+  · rename_i hc
+    cases hp
+    exact explain_valid h.bal hc
+
 /-- Admissible requests are accepted, and the invariant is preserved. -/
 theorem post_of_accepts {C : Chart} {s : State} {j : Journal} {r : Request} {e : Entry}
     (h : Inv C s j) (he : Accepts C j r e) :
-    ∃ s', post C s r = some s' ∧ Inv C s' (j ++ [e]) := by
+    ∃ s', post C s r = .ok s' ∧ Inv C s' (j ++ [e]) := by
   cases he with
   | txn t ha => exact tryTxn_some h ha none
   | reversal i o hget hnone hfresh hadm =>
@@ -113,12 +163,14 @@ theorem post_of_accepts {C : Chart} {s : State} {j : Journal} {r : Request} {e :
       | true =>
         obtain ⟨e', he', h'⟩ := (h.reversed i).mp hc
         exact absurd h' (hfresh e' he')
-    simp only [post, hj, hnone, hs]
+    have hpost : post C s (.reversal i) = tryTxn C s o.txn.reverse (some i) := by
+      simp [post, hj, hnone, hs]
+    rw [hpost]
     exact tryTxn_some h hadm (some i)
 
 /-- Accepted requests were admissible. -/
 theorem accepts_of_post {C : Chart} {s s' : State} {j : Journal} {r : Request}
-    (h : Inv C s j) (hp : post C s r = some s') : ∃ e, Accepts C j r e := by
+    (h : Inv C s j) (hp : post C s r = .ok s') : ∃ e, Accepts C j r e := by
   cases r with
   | txn t => exact ⟨_, .txn t (tryTxn_adm h hp)⟩
   | reversal i =>
@@ -127,16 +179,45 @@ theorem accepts_of_post {C : Chart} {s s' : State} {j : Journal} {r : Request}
     · cases hp
     · rename_i o hj
       split at hp
-      · rename_i hcond
-        simp at hcond
-        have hget : j[i]? = some o := by
-          rw [← h.journal]
-          simpa using hj
-        refine ⟨_, .reversal i o hget hcond.1 ?_ (tryTxn_adm h hp)⟩
-        intro e' he' h'
-        have := (h.reversed i).mpr ⟨e', he', h'⟩
-        simp [hcond.2] at this
       · cases hp
+      · rename_i hrev
+        split at hp
+        · cases hp
+        · rename_i hcon
+          have hget : j[i]? = some o := by
+            rw [← h.journal]
+            simpa using hj
+          refine ⟨_, .reversal i o hget (by simpa using hrev) ?_ (tryTxn_adm h hp)⟩
+          intro e' he' h'
+          exact hcon ((h.reversed i).mpr ⟨e', he', h'⟩)
+
+/-- A reported reason truly applies. -/
+theorem justified_of_post {C : Chart} {s : State} {j : Journal} {r : Request} {ρ : Reason}
+    (h : Inv C s j) (hp : post C s r = .error ρ) : Justified C j r ρ := by
+  cases r with
+  | txn t => exact .txn t ρ (tryTxn_error h hp)
+  | reversal i =>
+    simp only [post] at hp
+    split at hp
+    · rename_i hj
+      cases hp
+      refine .noSuchEntry i ?_
+      rw [← h.journal]
+      simpa using hj
+    · rename_i o hj
+      have hget : j[i]? = some o := by
+        rw [← h.journal]
+        simpa using hj
+      split at hp
+      · rename_i hrev
+        cases hp
+        exact .isReversal i o hget (by intro hn; simp [hn] at hrev)
+      · split at hp
+        · rename_i hcon
+          cases hp
+          obtain ⟨e, he, h'⟩ := (h.reversed i).mp hcon
+          exact .alreadyReversed i e he h'
+        · exact .reversal i o ρ hget (tryTxn_error h hp)
 
 theorem impl_inv {C : Chart} {s : (impl C).State} {j : Journal}
     (hr : Reachable C (impl C) s j) : Inv C s j := by
@@ -147,7 +228,7 @@ theorem impl_inv {C : Chart} {s : (impl C).State} {j : Journal}
     simpa [balanceOf] using C.floor_nonpos a m hm
   | @step s s' j r e hr hp he ih =>
     obtain ⟨s'', hp', hinv⟩ := post_of_accepts ih he
-    have hp2 : post C s r = some s' := hp
+    have hp2 : post C s r = .ok s' := hp
     rw [hp'] at hp2
     cases hp2
     exact hinv
@@ -157,20 +238,25 @@ theorem correct (C : Chart) : Correct C (impl C) where
   accepts := by
     intro s j r e hr he
     obtain ⟨s', hp, _⟩ := post_of_accepts (impl_inv hr) he
-    show (post C s r).isSome
-    simp [hp]
+    exact ⟨s', hp⟩
   rejects := by
     intro s j r hr hn
-    show post C s r = none
+    show ∃ ρ, post C s r = .error ρ
     cases hp : post C s r with
-    | none => rfl
-    | some s' =>
+    | error ρ => exact ⟨ρ, rfl⟩
+    | ok s' =>
       obtain ⟨e, he⟩ := accepts_of_post (impl_inv hr) hp
       exact absurd he (hn e)
+  reason_valid := fun _ _ hr hp => justified_of_post (impl_inv hr) hp
   balance_eq := fun hr a => (impl_inv hr).bal a
   size_eq := by
     intro s j hr
     show s.journal.size = j.length
+    rw [← (impl_inv hr).journal]
+    simp
+  entry_eq := by
+    intro s j hr i
+    show s.journal[i]? = j[i]?
     rw [← (impl_inv hr).journal]
     simp
 

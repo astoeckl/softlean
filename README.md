@@ -29,8 +29,10 @@ The specification requires:
 
 1. Every admissible request is accepted.
 2. Every inadmissible request is rejected.
-3. The balance returned is always exactly the balance according to the journal.
-4. The size returned is always the length of the journal.
+3. A rejection comes with a reason, and the reason reported truly applies.
+4. The balance returned is always exactly the balance according to the journal.
+5. The size returned is always the length of the journal.
+6. Reading a journal entry returns exactly that entry.
 
 From this it follows, proved for every correct implementation and every chart of accounts:
 
@@ -40,6 +42,7 @@ From this it follows, proved for every correct implementation and every chart of
 - **Reversal only once:** Every journal entry has at most one reversal entry.
 - **Reversal bound to the original:** Every reversal entry refers to an earlier entry that is not itself a reversal, and contains exactly the reverse of its transaction.
 - **Reversal cancels:** Afterwards all balances are as if neither entry had ever existed, no matter what was posted in between.
+- **Reasons are sound and complete:** A request to which a reason applies is never admissible, and every inadmissible request has a reason that applies.
 
 The implementation checks floors only for the accounts a transaction touches, and remembers reversed entries in a hash set. The proof shows that both are equivalent to the specification, which checks all accounts and searches the whole journal.
 
@@ -57,7 +60,7 @@ The gate fails if
 - a proof does not go through or a warning occurs,
 - a checked theorem depends on anything other than Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-The demo program posts transactions against an example chart of accounts, rejects inadmissible ones, reverses one and refuses the second reversal attempt:
+The demo program posts transactions against an example chart of accounts, rejects inadmissible ones with their reason, reverses one, refuses the second reversal attempt and lists the journal:
 
 ```bash
 lake exe demo
@@ -71,6 +74,7 @@ lake exe demo
 - The chart of accounts is fixed; accounts cannot be opened or closed at run time.
 - A reversal can fail at a floor if the money has already been moved on.
 - There is only the full reversal. A reversal entry cannot itself be reversed; to undo it, post a new transaction.
+- If several reasons apply to a rejected request, the specification does not fix which one is reported.
 - Submitting a reverse transaction by hand as an ordinary transaction bypasses the reversal rules. The core does not detect this, because such a transaction can be legitimate.
 
 ## Contributing

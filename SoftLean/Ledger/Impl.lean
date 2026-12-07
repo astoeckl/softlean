@@ -34,29 +34,45 @@ def mark (h : Std.HashSet Nat) : Option Nat → Std.HashSet Nat
   | none => h
   | some i => h.insert i
 
-/-- Check and post transaction `t`; `ref` is the number of the reversed entry. -/
-def tryTxn (C : Chart) (s : State) (t : Txn) (ref : Option Nat) : Option State :=
-  if check C s t then
-    some { balances := t.postings.foldl applyPosting s.balances
-           journal := s.journal.push ⟨t, ref⟩
-           reversed := mark s.reversed ref }
-  else none
+/-- Why `check` failed: the first violated condition, in the order balanced,
+known accounts, floors. Only meaningful if `check C s t = false`. -/
+def explain (C : Chart) (s : State) (t : Txn) : Reason :=
+  if t.total = 0 then
+    match t.postings.find? (fun p => !C.accounts.contains p.account) with
+    | some p => .unknownAccount p.account
+    | none =>
+      match t.postings.find? (fun p =>
+          !floorOk C p.account ((t.postings.foldl applyPosting s.balances).getD p.account 0)) with
+      | some p => .belowFloor p.account
+      | none => .unbalanced
+  else .unbalanced
 
-def post (C : Chart) (s : State) : Request → Option State
+/-- Check and post transaction `t`; `ref` is the number of the reversed entry. -/
+def tryTxn (C : Chart) (s : State) (t : Txn) (ref : Option Nat) : Except Reason State :=
+  if check C s t then
+    .ok { balances := t.postings.foldl applyPosting s.balances
+          journal := s.journal.push ⟨t, ref⟩
+          reversed := mark s.reversed ref }
+  else .error (explain C s t)
+
+def post (C : Chart) (s : State) : Request → Except Reason State
   | .txn t => tryTxn C s t none
   | .reversal i =>
     match s.journal[i]? with
-    | none => none
+    | none => .error .noSuchEntry
     | some o =>
-      if o.reversalOf.isNone && !s.reversed.contains i then
-        tryTxn C s o.txn.reverse (some i)
-      else none
+      if o.reversalOf.isSome then .error .isReversal
+      else if s.reversed.contains i then .error .alreadyReversed
+      else tryTxn C s o.txn.reverse (some i)
 
 def balance (s : State) (a : Account) : Int := s.balances.getD a 0
 
 def size (s : State) : Nat := s.journal.size
 
+def entry (s : State) (i : Nat) : Option Entry := s.journal[i]?
+
 def impl (C : Chart) : Impl :=
-  { State := State, empty := {}, post := post C, balance := balance, size := size }
+  { State := State, empty := {}, post := post C, balance := balance,
+    size := size, entry := entry }
 
 end SoftLean.Ledger

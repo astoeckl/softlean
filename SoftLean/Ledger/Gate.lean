@@ -13,6 +13,7 @@ example (C : Chart) : Correct C (impl C) := correct C
 
 #assert_axioms correct conservation floors_respected untouched journal_valid
   reachable_of_post reversal_cancels reversal_once reversal_bound reverse_balanced
+  Justified.not_accepts exists_reason error_not_accepts
 
 -- The consequences, applied to the concrete implementation
 example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
@@ -44,36 +45,53 @@ def unknownAccount : Txn := ⟨[⟨1, 500⟩, ⟨99, -500⟩]⟩      -- account
 def tooMuch : Txn := ⟨[⟨3, 200000⟩, ⟨1, -200000⟩]⟩        -- bank would drop to -1000.00
 def cashEmpty : Txn := ⟨[⟨1, 30000⟩, ⟨3, -30000⟩]⟩        -- cash would drop to -100.00
 
-def run (rs : List Request) : Option State :=
+def run (rs : List Request) : Except Reason State :=
   rs.foldlM (post exampleChart) {}
+
+/-- The state after `rs`, if every request was accepted. -/
+def after (rs : List Request) : Option State := (run rs).toOption
+
+/-- The reason for which the sequence `rs` was rejected, if it was. -/
+def reason (rs : List Request) : Option Reason :=
+  match run rs with
+  | .ok _ => none
+  | .error ρ => some ρ
 
 def tx (t : Txn) : Request := .txn t
 
-#guard (run [tx deposit, tx withdrawal]).map (balance · 1) = some 80000
-#guard (run [tx deposit, tx withdrawal]).map (balance · 3) = some 20000
-#guard (run [tx deposit, tx withdrawal]).map size = some 2
-#guard (run [tx unbalanced]).isNone
-#guard (run [tx unknownAccount]).isNone
-#guard (run [tx deposit, tx tooMuch]).isNone
-#guard (run [tx deposit, tx withdrawal, tx cashEmpty]).isNone
+#guard (after [tx deposit, tx withdrawal]).map (balance · 1) = some 80000
+#guard (after [tx deposit, tx withdrawal]).map (balance · 3) = some 20000
+#guard (after [tx deposit, tx withdrawal]).map size = some 2
+#guard reason [tx unbalanced] = some .unbalanced
+#guard reason [tx unknownAccount] = some (.unknownAccount 99)
+#guard reason [tx deposit, tx tooMuch] = some (.belowFloor 1)
+#guard reason [tx deposit, tx withdrawal, tx cashEmpty] = some (.belowFloor 3)
 -- an overdraft within the limit is allowed: bank at -500.00
-#guard (run [tx ⟨[⟨3, 50000⟩, ⟨1, -50000⟩]⟩]).map (balance · 1) = some (-50000)
+#guard (after [tx ⟨[⟨3, 50000⟩, ⟨1, -50000⟩]⟩]).map (balance · 1) = some (-50000)
 
 -- reversing entry 1 (the withdrawal) restores the balances
-#guard (run [tx deposit, tx withdrawal, .reversal 1]).map (balance · 1) = some 100000
-#guard (run [tx deposit, tx withdrawal, .reversal 1]).map (balance · 3) = some 0
+#guard (after [tx deposit, tx withdrawal, .reversal 1]).map (balance · 1) = some 100000
+#guard (after [tx deposit, tx withdrawal, .reversal 1]).map (balance · 3) = some 0
 -- the same entry cannot be reversed a second time
-#guard (run [tx deposit, tx withdrawal, .reversal 1, .reversal 1]).isNone
+#guard reason [tx deposit, tx withdrawal, .reversal 1, .reversal 1] = some .alreadyReversed
 -- not even if something else was posted in between
-#guard (run [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 1]).isNone
+#guard reason [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 1]
+  = some .alreadyReversed
 -- the second withdrawal (entry 3) is an entry of its own and can be reversed
-#guard (run [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 3]).isSome
+#guard (after [tx deposit, tx withdrawal, .reversal 1, tx withdrawal, .reversal 3]).isSome
 -- a reversal entry (entry 2) cannot itself be reversed
-#guard (run [tx deposit, tx withdrawal, .reversal 1, .reversal 2]).isNone
+#guard reason [tx deposit, tx withdrawal, .reversal 1, .reversal 2] = some .isReversal
 -- an entry that does not exist cannot be reversed
-#guard (run [tx deposit, .reversal 5]).isNone
+#guard reason [tx deposit, .reversal 5] = some .noSuchEntry
 -- a reversal can fail at a floor: the deposit (entry 0) has already been partly
 -- withdrawn, the bank would drop to -1200.00
-#guard (run [tx deposit, tx withdrawal, tx withdrawal, tx withdrawal, .reversal 0]).isNone
+#guard reason [tx deposit, tx withdrawal, tx withdrawal, tx withdrawal, .reversal 0]
+  = some (.belowFloor 1)
+
+-- reading the journal: entry 2 is the reversal of entry 1, entry 3 does not exist
+#guard (after [tx deposit, tx withdrawal, .reversal 1]).map
+  (fun s => (entry s 2).map (·.reversalOf)) = some (some (some 1))
+#guard (after [tx deposit, tx withdrawal, .reversal 1]).map
+  (fun s => (entry s 3).isNone) = some true
 
 end SoftLean.Ledger
