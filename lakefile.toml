@@ -1,6 +1,6 @@
 name = "softlean"
 version = "0.1.0"
-defaultTargets = ["SoftLean", "demo"]
+defaultTargets = ["SoftLean", "demo", "ledgerd"]
 
 [[lean_lib]]
 name = "SoftLean"
@@ -8,3 +8,7 @@ name = "SoftLean"
 [[lean_exe]]
 name = "demo"
 root = "Main"
+
+[[lean_exe]]
+name = "ledgerd"
+root = "Server"

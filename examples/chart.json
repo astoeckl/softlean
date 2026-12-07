@@ -1,0 +1,7 @@
+{
+  "accounts": [
+    { "id": 1, "name": "Bank", "floor": -50000 },
+    { "id": 2, "name": "Equity" },
+    { "id": 3, "name": "Cash", "floor": 0 }
+  ]
+}

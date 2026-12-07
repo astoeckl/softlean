@@ -1,0 +1,12 @@
+{"op":"post","postings":[{"account":1,"amount":100000},{"account":2,"amount":-100000}]}
+{"op":"post","postings":[{"account":3,"amount":20000},{"account":1,"amount":-20000}]}
+{"op":"post","postings":[{"account":1,"amount":500},{"account":2,"amount":-400}]}
+{"op":"post","postings":[{"account":1,"amount":500},{"account":99,"amount":-500}]}
+{"op":"post","postings":[{"account":3,"amount":200000},{"account":1,"amount":-200000}]}
+{"op":"reverse","entry":1}
+{"op":"reverse","entry":1}
+{"op":"reverse","entry":2}
+{"op":"reverse","entry":7}
+this is not JSON
+{"op":"balances"}
+{"op":"journal"}

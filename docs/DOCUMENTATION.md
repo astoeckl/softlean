@@ -46,7 +46,7 @@ CONCEPT.md                    Concept: approach, choice of language, architectur
 README.md                     Short introduction
 docs/DOCUMENTATION.md         this file
 lean-toolchain                pinned Lean version (v4.36.0)
-lakefile.toml                 Build description: library SoftLean, program demo
+lakefile.toml                 Build description: library SoftLean, programs demo and ledgerd
 SoftLean.lean                 Root of the library, imports all modules
 SoftLean/Audit.lean           the #assert_axioms command
 SoftLean/Ledger/Spec.lean     Specification of the ledger core   (trusted)
@@ -54,9 +54,13 @@ SoftLean/Ledger/Theory.lean   Consequences of the specification
 SoftLean/Ledger/Impl.lean     Implementation                     (not trusted)
 SoftLean/Ledger/Proof.lean    Proof: implementation satisfies specification
 SoftLean/Ledger/Store.lean    Storage format, saving and loading, with theorems
+SoftLean/Ledger/Book.lean     Interface for programs around the core
 SoftLean/Ledger/Gate.lean     Axiom audit and executable examples
 Main.lean                     Demo program
+Server.lean                   ledgerd: the core as a process    (not verified)
+examples/chart.json           Example chart of accounts for ledgerd
 scripts/gate.sh               the gate
+scripts/smoke.sh              Smoke test of ledgerd, part of the gate
 .githooks/pre-push            runs the gate before every push
 .github/workflows/gate.yml    runs the gate on GitHub
 ```
@@ -66,7 +70,9 @@ The modules depend on each other like this:
 ```text
 Spec ──► Theory ──► Store ──┐
   │                         ▼
-  └────► Impl ──► Proof ──► Gate ◄── Audit
+  └────► Impl ──► Proof ──► Book ──► Gate ◄── Audit
+                              │
+                              └────► Server (ledgerd)
 ```
 
 `Theory` and `Store` do not know the implementation. Their theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
@@ -298,6 +304,19 @@ The state after loading is not claimed to be equal to the state before saving, o
 
 `load_reachable` is what makes a stored ledger safe to accept: whatever is in the file, either loading fails or the result obeys all rules of the ledger. A manipulated file can still describe a different valid ledger than the one that was saved; protecting against that needs a signature or checksum outside the core.
 
+### A ledger that carries its proof
+
+[Book.lean](../SoftLean/Ledger/Book.lean) defines `Book C`: a state of the implementation together with a proof that it is reachable. The proof exists only for the type checker and is erased at run time.
+
+| Theorem | Statement |
+|---|---|
+| `Book.conservation` | In every `Book`, the balances of all accounts in the chart sum to 0. |
+| `Book.floors` | In every `Book`, no account is below its floor. |
+| `Book.load_save` | Loading what was saved from a `Book` succeeds, and balances, size and entries read the same. |
+| `floorIn_nonpos` | A chart built by `Chart.build` has no floor above 0. |
+
+These are the earlier theorems without the precondition "reachable": a `Book` cannot be anything else.
+
 ### Pure calculation rules
 
 | Theorem | Statement |
@@ -343,6 +362,12 @@ The proof proceeds in three steps:
 
 That it suffices to check only the touched accounts is due to `floors`: all other accounts already respected their floor before and do not change.
 
+### The interface for programs: `Book`
+
+A program around the core should not handle the bare `State`, because nothing stops it from constructing a state by hand. `Book C` closes this: its only sources are `Book.empty`, `Book.post` and `Book.load`, and each of them has to supply the proof of reachability, which they get from the main theorem. Code that holds a `Book` and passes the gate can therefore not hold an invalid ledger.
+
+`Chart.build` turns a list of accounts with floors, read at run time, into a `Chart`. It checks the two conditions a chart has to satisfy and fails with `duplicateAccount` or `positiveFloor` otherwise.
+
 ### Storage format
 
 [Store.lean](../SoftLean/Ledger/Store.lean) stores one line per request, each line a list of decimal integers:
@@ -364,11 +389,13 @@ The gate is where "there is a proof" turns into "the proof was checked and bypas
 
 ### What it checks
 
-1. **Forbidden constructs in the source.** A text search over all Lean files triggers on `sorry`, `native_decide`, `unsafe`, `implemented_by`, `@[extern`, `@[csimp`, custom `axiom` declarations, `partial def`, `debug.skipKernelTC` and disabled linters. These are the known ways to slip something past the kernel unchecked, or to give the compiler different code than the proof.
+1. **Forbidden constructs in the source.** A text search over all Lean files, including `Server.lean`, triggers on `sorry`, `native_decide`, `unsafe`, `implemented_by`, `@[extern`, `@[csimp`, custom `axiom` declarations, `partial def`, `debug.skipKernelTC` and disabled linters. These are the known ways to slip something past the kernel unchecked, or to give the compiler different code than the proof.
 2. **Full rebuild.** The build directory is deleted and everything is rebuilt. Every warning counts as an error.
 3. **Type of the main theorem.** `Gate.lean` requires that `correct` proves exactly the statement `Correct C (impl C)`.
 4. **Axiom audit.** `#assert_axioms` from [Audit.lean](../SoftLean/Audit.lean) aborts the build if one of the named theorems depends on anything other than the three standard axioms. This also catches a loophole that comes in through a detour or a dependency and that the text search does not see.
-5. **Executable examples.** 25 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection and saving and loading. They prove nothing new, but show that the specification admits and rejects what is expected.
+5. **Executable examples.** 29 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection and saving and loading. They prove nothing new, but show that the specification admits and rejects what is expected.
+
+6. **Smoke test of `ledgerd`.** [scripts/smoke.sh](../scripts/smoke.sh) runs a fixed sequence of requests against the built binary and compares the responses with the expected ones, restarts on the journal file that was written, and checks that a manipulated journal file is refused. This is a test, not a proof.
 
 ### Where it runs
 
@@ -441,6 +468,49 @@ A chart comes with two proof obligations: `nodup` (no account occurs twice) and 
 
 On rejection, `post` returns `.error ρ` with a reason `ρ` that is proved to apply. Turning the reason into a message for a user is up to the caller; the demo program shows one way.
 
+### As a process: `ledgerd`
+
+`ledgerd` wraps the core in a process, so that programs in other languages can use it.
+
+```bash
+lake exe ledgerd examples/chart.json journal.txt
+```
+
+The first argument is the chart of accounts as JSON, the second the journal file. A missing journal file means an empty ledger. At start the journal file is replayed through the core; if it contains a line that is not a request or a request the core rejects, `ledgerd` prints the reason and exits with code 1.
+
+The chart file lists the accounts. `name` is optional and only passed through; `floor` is optional, and leaving it out means no limit:
+
+```json
+{
+  "accounts": [
+    { "id": 1, "name": "Bank", "floor": -50000 },
+    { "id": 2, "name": "Equity" },
+    { "id": 3, "name": "Cash", "floor": 0 }
+  ]
+}
+```
+
+The process reads one JSON object per line from standard input and writes one per line to standard output. The first line it writes is `{"entries":n,"ok":true,"ready":true}`.
+
+| Request | Response on success |
+|---|---|
+| `{"op":"post","postings":[{"account":1,"amount":100000}, …]}` | `{"entry":n,"ok":true}` with the number of the new entry |
+| `{"op":"reverse","entry":n}` | `{"entry":m,"ok":true}` with the number of the reversal entry |
+| `{"op":"balances"}` | `{"balances":[{"account":…,"name":…,"floor":…,"balance":…}, …],"ok":true,"sum":0}` |
+| `{"op":"journal"}` | `{"journal":[{"entry":…,"postings":[…],"reversalOf":…}, …],"ok":true}` |
+
+Failures have `"ok":false` and an `error`:
+
+| `error` | Meaning | Further fields |
+|---|---|---|
+| `rejected` | the core rejected the request | `reason` (the name of the `Reason`), `message`, and `account` where the reason has one |
+| `badRequest` | the line is not a valid request | `message` |
+| `storage` | the journal file could not be written; the request did not take effect | `message` |
+
+An accepted request is written to the journal file and flushed before it is answered and before the process switches to the new state. So whatever was answered with `"ok":true` is in the file.
+
+Requests are processed strictly one after the other. A caller that serves several users has to send their requests through this one process.
+
 ## 10. Extending
 
 ### Adding a domain requirement
@@ -475,6 +545,8 @@ A new building block follows the same pattern in its own directory `SoftLean/<Na
 ### What is proved and what is not
 
 What is proved is a statement about the Lean definition of the implementation. In terms of the guarantee levels from [CONCEPT.md](../CONCEPT.md), this is level S3. It is not proved that the compiled program behaves the same way: the compiler, the runtime and the parts of the hash map written in C belong to the trusted base.
+
+`ledgerd` is not verified. Parsing the JSON requests, formatting the responses, splitting the journal file into tokens and all file I/O are ordinary code. The type of `Book` guarantees that this code cannot bring the ledger into an invalid state; it does not guarantee that a request is parsed as the caller meant it or that a balance is printed correctly. The request loop uses `repeat` from Lean's library, which is not shown to terminate, as befits a server.
 
 Persistence is proved down to lines of decimal tokens. Not proved: joining and splitting those lines, writing and reading the file, and what happens if the program crashes in the middle of writing.
 

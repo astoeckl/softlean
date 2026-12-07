@@ -1,6 +1,7 @@
 import SoftLean.Audit
 import SoftLean.Ledger.Proof
 import SoftLean.Ledger.Store
+import SoftLean.Ledger.Book
 /-!
 # Ledger core – gate
 
@@ -17,6 +18,7 @@ example (C : Chart) : Correct C (impl C) := correct C
   Justified.not_accepts exists_reason error_not_accepts
   replay_journal replay_reachable journalOf_eq decode_encode
   load_save load_save_same load_reachable
+  Book.conservation Book.floors Book.load_save floorIn_nonpos
 
 -- The consequences, applied to the concrete implementation
 example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
@@ -131,5 +133,18 @@ def loadError (st : Stored) : Option LoadError :=
 #guard loadError [["7"]] = some .malformed
 #guard loadError [["0", "1", "x"]] = some .malformed
 #guard loadError [["0", "1", "500", "2"]] = some .malformed
+
+-- Building a chart at run time
+
+def built (rows : List (Account × Option Int)) : Option ChartError :=
+  match Chart.build rows with
+  | .ok _ => none
+  | .error e => some e
+
+#guard built [(1, some (-50000)), (2, none), (3, some 0)] = none
+#guard built [(1, none), (2, none), (1, some 0)] = some .duplicateAccount
+#guard built [(1, some 100), (2, none)] = some .positiveFloor
+#guard (Chart.build [(1, some (-50000)), (2, none)]).toOption.map (·.floor 1)
+  = some (some (-50000))
 
 end SoftLean.Ledger
