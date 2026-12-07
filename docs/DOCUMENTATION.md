@@ -53,6 +53,7 @@ SoftLean/Ledger/Spec.lean     Specification of the ledger core   (trusted)
 SoftLean/Ledger/Theory.lean   Consequences of the specification
 SoftLean/Ledger/Impl.lean     Implementation                     (not trusted)
 SoftLean/Ledger/Proof.lean    Proof: implementation satisfies specification
+SoftLean/Ledger/Store.lean    Storage format, saving and loading, with theorems
 SoftLean/Ledger/Gate.lean     Axiom audit and executable examples
 Main.lean                     Demo program
 scripts/gate.sh               the gate
@@ -63,12 +64,12 @@ scripts/gate.sh               the gate
 The modules depend on each other like this:
 
 ```text
-Spec ──► Theory
-  │
+Spec ──► Theory ──► Store ──┐
+  │                         ▼
   └────► Impl ──► Proof ──► Gate ◄── Audit
 ```
 
-`Theory` does not know the implementation. Its theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
+`Theory` and `Store` do not know the implementation. Their theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
 
 The project uses only Lean itself and its standard library `Std`, no Mathlib.
 
@@ -120,6 +121,11 @@ account 1: 100000
 account 2: -100000
 account 3: 0
 sum: 0
+stored form:
+  0 1 100000 2 -100000
+  0 3 20000 1 -20000
+  1 1
+loaded again: 3 entries, balances unchanged: true
 ```
 
 ## 4. The ledger core: domain model
@@ -233,7 +239,7 @@ A specification can be wrong in two ways, and no proof notices either:
 
 ## 6. Proved theorems
 
-All theorems are in [Theory.lean](../SoftLean/Ledger/Theory.lean), the main theorem in [Proof.lean](../SoftLean/Ledger/Proof.lean). Each is checked by the kernel and covered by the axiom audit.
+The theorems are in [Theory.lean](../SoftLean/Ledger/Theory.lean), those about the storage format in [Store.lean](../SoftLean/Ledger/Store.lean), the main theorem in [Proof.lean](../SoftLean/Ledger/Proof.lean). Each is checked by the kernel and covered by the axiom audit.
 
 ### Main theorem
 
@@ -273,6 +279,24 @@ The first two theorems are about the specification alone. They show that the rea
 | `Justified.not_accepts` | A request to which a reason applies is not admissible. |
 | `exists_reason` | Every inadmissible request has a reason that applies. |
 | `error_not_accepts` | If a correct implementation reports a reason, the request was not admissible. |
+
+### Replay and persistence
+
+A ledger is saved as the list of its requests and loaded by replaying them. The statements use a few definitions that have to be read along with them: `Entry.request` (the request that produced an entry), `replay` (execute requests one after the other from the empty ledger, stopping at the first rejection), `journalOf` (the journal read through `size` and `entry`), and `save`, `load` and `LoadError` in `Store.lean`.
+
+| Theorem | Statement |
+|---|---|
+| `replay_journal` | Replaying the requests of a reachable journal succeeds and leads to a state with exactly that journal. |
+| `replay_reachable` | If replaying a list of requests succeeds, the resulting state is reachable and its journal consists of exactly those requests. |
+| `journalOf_eq` | Reading the journal from a correct implementation returns the journal. |
+| `decode_encode` | Decoding the stored form of a list of requests returns the same requests. |
+| `load_save` | Loading what was saved from a reachable state succeeds and leads to a state with the same journal. |
+| `load_save_same` | After that, every balance, the size and every entry read the same as before saving. |
+| `load_reachable` | If loading succeeds, the resulting state is reachable. |
+
+The state after loading is not claimed to be equal to the state before saving, only to have the same journal. The internal hash tables may be laid out differently; everything the interface returns is the same.
+
+`load_reachable` is what makes a stored ledger safe to accept: whatever is in the file, either loading fails or the result obeys all rules of the ledger. A manipulated file can still describe a different valid ledger than the one that was saved; protecting against that needs a signature or checksum outside the core.
 
 ### Pure calculation rules
 
@@ -319,6 +343,21 @@ The proof proceeds in three steps:
 
 That it suffices to check only the touched accounts is due to `floors`: all other accounts already respected their floor before and do not change.
 
+### Storage format
+
+[Store.lean](../SoftLean/Ledger/Store.lean) stores one line per request, each line a list of decimal integers:
+
+| Request | Line |
+|---|---|
+| transaction | `0 a₁ m₁ a₂ m₂ …`, account and amount of each posting |
+| reversal of entry `i` | `1 i` |
+
+Reversals are stored as a reference, not as the reverse transaction, so that loading runs them through the same checks as the original request.
+
+`save` reads the journal through the interface and encodes it; `load` decodes the lines and replays them. `load` fails with `malformed` if a line is not a request, and with `rejected ρ` if the core rejects a stored request for reason `ρ`.
+
+The file works on lines that are already split into tokens (`List (List String)`). The round trip of each integer through its decimal text is proved, using a theorem from Lean's standard library. Joining tokens with spaces and lines with newlines is left to the caller.
+
 ## 8. The gate
 
 The gate is where "there is a proof" turns into "the proof was checked and bypasses nothing". It consists of [scripts/gate.sh](../scripts/gate.sh) and [Gate.lean](../SoftLean/Ledger/Gate.lean).
@@ -329,7 +368,7 @@ The gate is where "there is a proof" turns into "the proof was checked and bypas
 2. **Full rebuild.** The build directory is deleted and everything is rebuilt. Every warning counts as an error.
 3. **Type of the main theorem.** `Gate.lean` requires that `correct` proves exactly the statement `Correct C (impl C)`.
 4. **Axiom audit.** `#assert_axioms` from [Audit.lean](../SoftLean/Audit.lean) aborts the build if one of the named theorems depends on anything other than the three standard axioms. This also catches a loophole that comes in through a detour or a dependency and that the text search does not see.
-5. **Executable examples.** 18 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection. They prove nothing new, but show that the specification admits and rejects what is expected.
+5. **Executable examples.** 25 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection and saving and loading. They prove nothing new, but show that the specification admits and rejects what is expected.
 
 ### Where it runs
 
@@ -383,6 +422,13 @@ def again : Except Reason State := do
 
 #guard (match again with | .error .alreadyReversed => true | _ => false)
 
+-- save and load: the stored form is one line of tokens per request
+#guard sequence.toOption.map (save (impl myChart)) =
+  some [["0", "10", "2500", "20", "-2500"], ["1", "0"]]
+#guard (match load (impl myChart) [["0", "10", "2500", "20", "-2500"], ["1", "0"]] with
+  | .ok s => balance s 10 == 0 && size s == 2
+  | .error _ => false)
+
 -- conservation for your own chart, without a new proof
 example {s : State} {j : Journal} (hr : Reachable myChart (impl myChart) s j) :
     (myChart.accounts.map (balance s)).sum = 0 :=
@@ -390,6 +436,8 @@ example {s : State} {j : Journal} (hr : Reachable myChart (impl myChart) s j) :
 ```
 
 A chart comes with two proof obligations: `nodup` (no account occurs twice) and `floor_nonpos` (no floor is above 0). For a concrete chart, Lean discharges both by computation, as in the example.
+
+`save` and `load` take the implementation as an argument, here `impl myChart`. Writing the lines to a file and reading them back is up to the caller: join the tokens of a line with spaces and the lines with newlines, and split them again when reading.
 
 On rejection, `post` returns `.error ρ` with a reason `ρ` that is proved to apply. Turning the reason into a message for a user is up to the caller; the demo program shows one way.
 
@@ -428,6 +476,8 @@ A new building block follows the same pattern in its own directory `SoftLean/<Na
 
 What is proved is a statement about the Lean definition of the implementation. In terms of the guarantee levels from [CONCEPT.md](../CONCEPT.md), this is level S3. It is not proved that the compiled program behaves the same way: the compiler, the runtime and the parts of the hash map written in C belong to the trusted base.
 
+Persistence is proved down to lines of decimal tokens. Not proved: joining and splitting those lines, writing and reading the file, and what happens if the program crashes in the middle of writing.
+
 Also outside the proof are running time and memory use, behaviour when memory runs out, and everything built around the core, such as input and output.
 
 ### What the ledger core cannot do
@@ -435,7 +485,7 @@ Also outside the proof are running time and memory use, behaviour when memory ru
 - one currency, no account types, no upper limits
 - no posting dates, periods or closings
 - no opening or closing of accounts at run time
-- no concurrency and no persistence
+- no concurrency
 - full reversal only; a reversal entry cannot itself be reversed
 
 ### Known peculiarities

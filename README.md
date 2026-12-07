@@ -18,6 +18,7 @@ A minimal core for double-entry bookkeeping in Lean 4, split up by trust:
 | [Theory.lean](SoftLean/Ledger/Theory.lean) | Consequences that hold for every correct implementation | only the statements |
 | [Impl.lean](SoftLean/Ledger/Impl.lean) | Implementation with balances in a hash map | no |
 | [Proof.lean](SoftLean/Ledger/Proof.lean) | Proof that the implementation satisfies the specification | no |
+| [Store.lean](SoftLean/Ledger/Store.lean) | Storage format, saving and loading, with their theorems | only the statements |
 | [Gate.lean](SoftLean/Ledger/Gate.lean) | Axiom audit and executable examples | no |
 
 The chart of accounts defines which accounts exist and which floor their balance has (no overdraft, overdraft up to a limit, or unlimited). The core accepts two kinds of requests:
@@ -44,6 +45,11 @@ From this it follows, proved for every correct implementation and every chart of
 - **Reversal cancels:** Afterwards all balances are as if neither entry had ever existed, no matter what was posted in between.
 - **Reasons are sound and complete:** A request to which a reason applies is never admissible, and every inadmissible request has a reason that applies.
 
+A ledger can be saved as the list of its requests and loaded by replaying them through the core. For this it is proved:
+
+- **Recovery:** Loading what was saved leads to a state with the same journal, so every balance and every entry reads the same as before.
+- **Whatever loads is valid:** If loading succeeds, the resulting state is reachable. A damaged or manipulated stored ledger cannot produce a state that breaks the rules.
+
 The implementation checks floors only for the accounts a transaction touches, and remembers reversed entries in a hash set. The proof shows that both are equivalent to the specification, which checks all accounts and searches the whole journal.
 
 ## Building and checking
@@ -60,7 +66,7 @@ The gate fails if
 - a proof does not go through or a warning occurs,
 - a checked theorem depends on anything other than Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-The demo program posts transactions against an example chart of accounts, rejects inadmissible ones with their reason, reverses one, refuses the second reversal attempt and lists the journal:
+The demo program posts transactions against an example chart of accounts, rejects inadmissible ones with their reason, reverses one, refuses the second reversal attempt, lists the journal, and saves and reloads the ledger:
 
 ```bash
 lake exe demo
@@ -70,7 +76,8 @@ lake exe demo
 
 - The proof is about the Lean definition, not the compiled binary. The compiler, the runtime and the C implementation of the hash map are part of the trusted base.
 - A proof is only as good as the specification. If it is wrong or too weak, the proof does not help.
-- The ledger core is deliberately small: one currency, no account types, no upper limits, no posting dates or periods, no concurrency, no persistence.
+- The ledger core is deliberately small: one currency, no account types, no upper limits, no posting dates or periods, no concurrency.
+- Persistence is proved down to lines of decimal tokens. Joining them into a file, writing it and reading it back is not covered, and neither is a crash in the middle of writing.
 - The chart of accounts is fixed; accounts cannot be opened or closed at run time.
 - A reversal can fail at a floor if the money has already been moved on.
 - There is only the full reversal. A reversal entry cannot itself be reversed; to undo it, post a new transaction.
