@@ -1,88 +1,88 @@
 # SoftLean
 
-Formale Überprüfung von Software nach dem Vorbild von Lean und Mathlib, als Vertrauensgrundlage für KI-generierten Code.
+Formal verification of software, modelled on Lean and Mathlib, as a basis of trust for AI-generated code.
 
-Die Idee: Eine KI darf beliebig unzuverlässig sein, solange ein kleiner, vertrauenswürdiger Kern prüft, dass ihr Programm die Spezifikation erfüllt. Der Mensch liest dann nicht mehr den Code, sondern nur noch die Spezifikation.
+The idea: an AI may be as unreliable as it likes, as long as a small, trustworthy kernel checks that its program satisfies the specification. The human then no longer reads the code, only the specification.
 
-Das ausführliche Konzept mit Sprachvergleich, Architektur und Risiken steht in [KONZEPT.md](KONZEPT.md). Wie der Prototyp aufgebaut ist, was er beweist und wie man ihn benutzt und erweitert, beschreibt die [Dokumentation](docs/DOKUMENTATION.md).
+The full concept, with a comparison of languages, the architecture and the risks, is in [CONCEPT.md](CONCEPT.md). How the prototype is built, what it proves and how to use and extend it is described in the [documentation](docs/DOCUMENTATION.md).
 
-**Status:** früher Prototyp. Es gibt einen ersten verifizierten Baustein, keine Bibliothek.
+**Status:** early prototype. There is one verified building block, no library yet.
 
-## Was es bisher gibt: ein verifizierter Buchungskern
+## What exists so far: a verified ledger core
 
-Ein minimaler Kern für doppelte Buchführung in Lean 4, aufgeteilt nach Vertrauen:
+A minimal core for double-entry bookkeeping in Lean 4, split up by trust:
 
-| Datei | Rolle | Muss ein Mensch lesen? |
+| File | Role | Does a human have to read it? |
 |---|---|---|
-| [Spec.lean](SoftLean/Ledger/Spec.lean) | Spezifikation: was ein korrekter Buchungskern ist | **ja** |
-| [Theory.lean](SoftLean/Ledger/Theory.lean) | Folgerungen, die für jede korrekte Implementierung gelten | nur die Aussagen |
-| [Impl.lean](SoftLean/Ledger/Impl.lean) | Implementierung mit Salden in einer Hashtabelle | nein |
-| [Proof.lean](SoftLean/Ledger/Proof.lean) | Beweis, dass die Implementierung die Spezifikation erfüllt | nein |
-| [Gate.lean](SoftLean/Ledger/Gate.lean) | Axiom-Audit und ausführbare Beispiele | nein |
+| [Spec.lean](SoftLean/Ledger/Spec.lean) | Specification: what a correct ledger core is | **yes** |
+| [Theory.lean](SoftLean/Ledger/Theory.lean) | Consequences that hold for every correct implementation | only the statements |
+| [Impl.lean](SoftLean/Ledger/Impl.lean) | Implementation with balances in a hash map | no |
+| [Proof.lean](SoftLean/Ledger/Proof.lean) | Proof that the implementation satisfies the specification | no |
+| [Gate.lean](SoftLean/Ledger/Gate.lean) | Axiom audit and executable examples | no |
 
-Der Kontenplan legt fest, welche Konten es gibt und welche Untergrenze ihr Saldo hat (nicht überziehbar, Überziehung bis zu einem Limit oder unbegrenzt). Der Kern nimmt zwei Arten von Anfragen entgegen:
+The chart of accounts defines which accounts exist and which floor their balance has (no overdraft, overdraft up to a limit, or unlimited). The core accepts two kinds of requests:
 
-- **Buchung:** zulässig, wenn sie ausgeglichen ist (Soll = Haben), nur Konten aus dem Kontenplan anspricht und danach alle Untergrenzen eingehalten sind.
-- **Storno eines Journaleintrags:** zulässig, wenn es den Eintrag gibt, er selbst keine Stornobuchung ist, er noch nicht storniert wurde und seine Umkehrbuchung zulässig ist.
+- **Transaction:** admissible if it is balanced (debit = credit), only names accounts from the chart, and all floors hold afterwards.
+- **Reversal of a journal entry:** admissible if the entry exists, is not itself a reversal, has not been reversed yet, and its reverse transaction is admissible.
 
-Die Spezifikation verlangt:
+The specification requires:
 
-1. Jede zulässige Anfrage wird angenommen.
-2. Jede unzulässige Anfrage wird abgelehnt.
-3. Der abgefragte Saldo ist immer genau der Saldo laut Journal.
-4. Die abgefragte Größe ist immer die Länge des Journals.
+1. Every admissible request is accepted.
+2. Every inadmissible request is rejected.
+3. The balance returned is always exactly the balance according to the journal.
+4. The size returned is always the length of the journal.
 
-Daraus folgen, für jede korrekte Implementierung und jeden Kontenplan bewiesen:
+From this it follows, proved for every correct implementation and every chart of accounts:
 
-- **Bilanzerhaltung:** In jedem erreichbaren Zustand ist die Summe der Salden aller Konten 0.
-- **Untergrenzen halten:** In keinem erreichbaren Zustand liegt ein Konto unter seiner Untergrenze.
-- **Unbeteiligte Konten:** Eine Buchung ändert kein Konto, das in ihr nicht vorkommt.
-- **Storno nur einmal:** Zu jedem Journaleintrag gibt es höchstens eine Stornobuchung.
-- **Storno an das Original gebunden:** Jede Stornobuchung verweist auf einen früheren Eintrag, der selbst keine Stornobuchung ist, und enthält genau dessen Umkehrbuchung.
-- **Storno hebt auf:** Danach stehen alle Salden so, als hätte es beide Einträge nie gegeben, egal was dazwischen gebucht wurde.
+- **Conservation:** In every reachable state, the balances of all accounts sum to 0.
+- **Floors hold:** In no reachable state is an account below its floor.
+- **Accounts not involved:** A transaction changes no account that does not occur in it.
+- **Reversal only once:** Every journal entry has at most one reversal entry.
+- **Reversal bound to the original:** Every reversal entry refers to an earlier entry that is not itself a reversal, and contains exactly the reverse of its transaction.
+- **Reversal cancels:** Afterwards all balances are as if neither entry had ever existed, no matter what was posted in between.
 
-Die Implementierung prüft Untergrenzen nur für die Konten, die eine Buchung berührt, und merkt sich stornierte Einträge in einer Hashmenge. Der Beweis zeigt, dass beides zur Spezifikation gleichwertig ist, die alle Konten prüft und das ganze Journal durchsucht.
+The implementation checks floors only for the accounts a transaction touches, and remembers reversed entries in a hash set. The proof shows that both are equivalent to the specification, which checks all accounts and searches the whole journal.
 
-## Bauen und prüfen
+## Building and checking
 
-Voraussetzung ist [elan](https://github.com/leanprover/elan); die passende Lean-Version wird über `lean-toolchain` automatisch gewählt.
+You need [elan](https://github.com/leanprover/elan); the matching Lean version is picked automatically from `lean-toolchain`.
 
 ```bash
 ./scripts/gate.sh
 ```
 
-Das Gate schlägt fehl, wenn
+The gate fails if
 
-- der Quelltext ein Konstrukt enthält, das am Kernel vorbeiführt (`sorry`, `native_decide`, `unsafe`, `implemented_by`, eigene Axiome und weitere),
-- ein Beweis nicht durchgeht oder eine Warnung auftritt,
-- ein geprüfter Satz von etwas anderem abhängt als den drei Standardaxiomen von Lean (`propext`, `Classical.choice`, `Quot.sound`).
+- the source contains a construct that bypasses the kernel (`sorry`, `native_decide`, `unsafe`, `implemented_by`, custom axioms and others),
+- a proof does not go through or a warning occurs,
+- a checked theorem depends on anything other than Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-Das Demo-Programm verbucht Buchungen gegen einen Beispiel-Kontenplan, lehnt unzulässige ab, storniert eine und weist den zweiten Stornoversuch zurück:
+The demo program posts transactions against an example chart of accounts, rejects inadmissible ones, reverses one and refuses the second reversal attempt:
 
 ```bash
 lake exe demo
 ```
 
-## Was die Garantie nicht abdeckt
+## What the guarantee does not cover
 
-- Der Beweis gilt für die Lean-Definition, nicht für das kompilierte Binary. Compiler, Laufzeitumgebung und die C-Implementierung der Hashtabelle gehören zur Vertrauensbasis.
-- Ein Beweis ist nur so gut wie die Spezifikation. Ist sie falsch oder zu schwach, hilft er nicht.
-- Der Buchungskern ist bewusst klein: eine Währung, keine Kontenarten, keine Obergrenzen, keine Buchungsdaten oder Perioden, keine Nebenläufigkeit, keine Persistenz.
-- Der Kontenplan ist fest; Konten lassen sich im laufenden Betrieb nicht anlegen oder schließen.
-- Ein Storno kann an einer Untergrenze scheitern, wenn das Geld schon weitergebucht wurde.
-- Es gibt nur den Vollstorno. Eine Stornobuchung lässt sich nicht selbst stornieren; wer sie rückgängig machen will, bucht neu.
-- Wer von Hand eine Umkehrbuchung als gewöhnliche Buchung einreicht, umgeht die Storno-Regeln. Der Kern erkennt das nicht, weil eine solche Buchung fachlich legitim sein kann.
+- The proof is about the Lean definition, not the compiled binary. The compiler, the runtime and the C implementation of the hash map are part of the trusted base.
+- A proof is only as good as the specification. If it is wrong or too weak, the proof does not help.
+- The ledger core is deliberately small: one currency, no account types, no upper limits, no posting dates or periods, no concurrency, no persistence.
+- The chart of accounts is fixed; accounts cannot be opened or closed at run time.
+- A reversal can fail at a floor if the money has already been moved on.
+- There is only the full reversal. A reversal entry cannot itself be reversed; to undo it, post a new transaction.
+- Submitting a reverse transaction by hand as an ordinary transaction bypasses the reversal rules. The core does not detect this, because such a transaction can be legitimate.
 
-## Mitarbeiten
+## Contributing
 
-`main` ist geschützt: Änderungen laufen über einen Pull Request, und der Check `gate` muss grün sein.
+`main` is protected: changes go through a pull request, and the `gate` check must be green.
 
-Ein Pre-Push-Hook führt das Gate schon lokal aus. Er wird einmal pro Klon aktiviert:
+A pre-push hook runs the gate locally. Enable it once per clone:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-## Lizenz
+## License
 
-Apache License 2.0, siehe [LICENSE](LICENSE). Copyright 2026 Andreas Stöckl.
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Andreas Stöckl.

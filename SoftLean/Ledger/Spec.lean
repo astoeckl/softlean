@@ -1,138 +1,138 @@
 /-!
-# Buchungskern – Spezifikation (VERTRAUENSWÜRDIGER TEIL)
+# Ledger core – specification (TRUSTED PART)
 
-Diese Datei ist das Einzige, was ein Mensch lesen und für richtig befinden muss.
-Sie enthält keine Implementierung und keinen Beweis, nur die Aussage,
-was ein korrekter Buchungskern ist.
+This file is the only thing a human has to read and judge to be right.
+It contains no implementation and no proof, only the statement of what a
+correct ledger core is.
 
-Modell: doppelte Buchführung. Beträge sind ganze Zahlen in der kleinsten
-Währungseinheit (Cent). Positiv = Soll, negativ = Haben.
+Model: double-entry bookkeeping. Amounts are integers in the smallest
+currency unit (cents). Positive = debit, negative = credit.
 -/
 namespace SoftLean.Ledger
 
-/-- Ein Konto, identifiziert durch seine Nummer. -/
+/-- An account, identified by its number. -/
 abbrev Account := Nat
 
-/-- Eine Buchungszeile: Betrag auf einem Konto. -/
+/-- A posting: an amount on an account. -/
 structure Posting where
   account : Account
   amount : Int
   deriving Repr, DecidableEq
 
-/-- Eine Buchung (Transaktion): mehrere Buchungszeilen, die zusammengehören. -/
+/-- A transaction: several postings that belong together. -/
 structure Txn where
   postings : List Posting
   deriving Repr
 
-/-- Summe der Beträge einer Liste von Buchungszeilen, die Konto `a` betreffen. -/
+/-- Sum of the amounts of those postings in a list that concern account `a`. -/
 def sumFor (ps : List Posting) (a : Account) : Int :=
   ((ps.filter (fun p => p.account = a)).map (·.amount)).sum
 
-/-- Summe aller Beträge einer Buchung. -/
+/-- Sum of all amounts of a transaction. -/
 def Txn.total (t : Txn) : Int := (t.postings.map (·.amount)).sum
 
-/-- Eine Buchung ist ausgeglichen, wenn Soll = Haben, also die Summe 0 ist. -/
+/-- A transaction is balanced if debit = credit, i.e. the sum is 0. -/
 def Txn.Balanced (t : Txn) : Prop := t.total = 0
 
-/-- Wirkung einer Buchung auf Konto `a`. -/
+/-- Effect of a transaction on account `a`. -/
 def Txn.delta (t : Txn) (a : Account) : Int := sumFor t.postings a
 
-/-- Die Stornobuchung zu `t`: dieselben Zeilen mit umgekehrtem Vorzeichen. -/
+/-- The reverse of `t`: the same postings with the sign flipped. -/
 def Txn.reverse (t : Txn) : Txn :=
   ⟨t.postings.map (fun p => ⟨p.account, -p.amount⟩)⟩
 
-/-- Ein Journaleintrag: die verbuchte Buchung und, falls sie eine Stornobuchung
-ist, die Nummer des Eintrags, den sie storniert. -/
+/-- A journal entry: the posted transaction and, if it is a reversal, the
+number of the entry it reverses. -/
 structure Entry where
   txn : Txn
-  stornoVon : Option Nat
+  reversalOf : Option Nat
   deriving Repr
 
-/-- Das Journal: alle akzeptierten Einträge in Reihenfolge. Die Nummer eines
-Eintrags ist seine Position, beginnend bei 0. -/
+/-- The journal: all accepted entries in order. The number of an entry is its
+position, starting at 0. -/
 abbrev Journal := List Entry
 
-/-- Der Saldo eines Kontos laut Journal. Das ist die Referenzdefinition. -/
+/-- The balance of an account according to the journal. This is the reference
+definition. -/
 def balanceOf (j : Journal) (a : Account) : Int := (j.map (·.txn.delta a)).sum
 
-/-- Der Kontenplan: welche Konten es gibt und welche Untergrenze ihr Saldo hat.
+/-- The chart of accounts: which accounts exist and which floor their balance has.
 
-`floor a = some m` heißt: der Saldo von `a` darf nie unter `m` fallen
-(`some 0` = nicht überziehbar, `some (-50000)` = Überziehung bis 500,00).
-`floor a = none` heißt: keine Grenze. Eine Untergrenze über 0 ist nicht
-erlaubt, weil sonst schon das leere Hauptbuch ungültig wäre. -/
+`floor a = some m` means: the balance of `a` must never drop below `m`
+(`some 0` = no overdraft, `some (-50000)` = overdraft up to 500.00).
+`floor a = none` means: no limit. A floor above 0 is not allowed, because
+otherwise the empty ledger would already be invalid. -/
 structure Chart where
   accounts : List Account
   nodup : accounts.Nodup
   floor : Account → Option Int
   floor_nonpos : ∀ a m, floor a = some m → m ≤ 0
 
-/-- Die Salden `bal` halten alle Untergrenzen des Kontenplans ein. -/
+/-- The balances `bal` respect all floors of the chart. -/
 def FloorsOk (C : Chart) (bal : Account → Int) : Prop :=
   ∀ a ∈ C.accounts, ∀ m, C.floor a = some m → m ≤ bal a
 
-/-- Eine Buchung `t` ist beim Journalstand `j` zulässig, wenn sie
-1. ausgeglichen ist,
-2. nur Konten aus dem Kontenplan anspricht,
-3. nach dem Verbuchen alle Untergrenzen eingehalten sind. -/
+/-- A transaction `t` is admissible at journal `j` if
+1. it is balanced,
+2. it only names accounts from the chart,
+3. all floors hold after posting it. -/
 structure Admissible (C : Chart) (j : Journal) (t : Txn) : Prop where
   balanced : t.Balanced
   known : ∀ p ∈ t.postings, p.account ∈ C.accounts
   floors : FloorsOk C (fun a => balanceOf j a + t.delta a)
 
-/-- Was man vom Buchungskern verlangen kann. -/
+/-- What one can ask of the ledger core. -/
 inductive Request where
-  /-- eine neue Buchung verbuchen -/
-  | buchung (t : Txn)
-  /-- den Journaleintrag mit Nummer `i` stornieren -/
-  | storno (i : Nat)
+  /-- post a new transaction -/
+  | txn (t : Txn)
+  /-- reverse the journal entry with number `i` -/
+  | reversal (i : Nat)
   deriving Repr
 
-/-- `Accepts C j r e`: beim Journalstand `j` ist die Anfrage `r` zulässig und
-führt zum neuen Journaleintrag `e`.
+/-- `Accepts C j r e`: at journal `j`, request `r` is admissible and leads to
+the new journal entry `e`.
 
-Ein Storno von Eintrag `i` ist zulässig, wenn
-1. es den Eintrag `i` gibt,
-2. er selbst keine Stornobuchung ist,
-3. er noch nicht storniert wurde,
-4. seine Umkehrbuchung zulässig ist (insbesondere die Untergrenzen hält). -/
+Reversing entry `i` is admissible if
+1. entry `i` exists,
+2. it is not itself a reversal,
+3. it has not been reversed yet,
+4. its reverse transaction is admissible (in particular respects the floors). -/
 inductive Accepts (C : Chart) (j : Journal) : Request → Entry → Prop
-  | buchung (t : Txn) :
-      Admissible C j t → Accepts C j (.buchung t) ⟨t, none⟩
-  | storno (i : Nat) (o : Entry) :
+  | txn (t : Txn) :
+      Admissible C j t → Accepts C j (.txn t) ⟨t, none⟩
+  | reversal (i : Nat) (o : Entry) :
       j[i]? = some o →
-      o.stornoVon = none →
-      (∀ e ∈ j, e.stornoVon ≠ some i) →
+      o.reversalOf = none →
+      (∀ e ∈ j, e.reversalOf ≠ some i) →
       Admissible C j o.txn.reverse →
-      Accepts C j (.storno i) ⟨o.txn.reverse, some i⟩
+      Accepts C j (.reversal i) ⟨o.txn.reverse, some i⟩
 
-/-- Die Schnittstelle, die eine Implementierung liefern muss. -/
+/-- The interface an implementation has to provide. -/
 structure Impl where
-  /-- interner Zustand, beliebig wählbar -/
+  /-- internal state, free to choose -/
   State : Type
-  /-- leeres Hauptbuch -/
+  /-- empty ledger -/
   empty : State
-  /-- Anfrage ausführen; `none` = abgelehnt -/
+  /-- execute a request; `none` = rejected -/
   post : State → Request → Option State
-  /-- Saldo abfragen -/
+  /-- query a balance -/
   balance : State → Account → Int
-  /-- Anzahl der Journaleinträge; der nächste Eintrag bekommt diese Nummer -/
+  /-- number of journal entries; the next entry gets this number -/
   size : State → Nat
 
-/-- `Reachable C I s j`: Zustand `s` ist vom leeren Hauptbuch aus über zulässige
-Anfragen erreichbar, und `j` ist das dabei entstandene Journal. -/
+/-- `Reachable C I s j`: state `s` is reachable from the empty ledger through
+admissible requests, and `j` is the journal that resulted. -/
 inductive Reachable (C : Chart) (I : Impl) : I.State → Journal → Prop
   | empty : Reachable C I I.empty []
   | step {s s' : I.State} {j : Journal} {r : Request} {e : Entry} :
       Reachable C I s j → I.post s r = some s' → Accepts C j r e →
       Reachable C I s' (j ++ [e])
 
-/-- **Die Spezifikation.** Eine Implementierung ist für den Kontenplan `C`
-korrekt, wenn sie
-1. jede zulässige Anfrage annimmt,
-2. jede unzulässige Anfrage ablehnt,
-3. als Saldo immer genau den Saldo laut Journal liefert,
-4. als Größe immer die Länge des Journals liefert. -/
+/-- **The specification.** An implementation is correct for the chart `C` if it
+1. accepts every admissible request,
+2. rejects every inadmissible request,
+3. always returns exactly the journal balance as the balance,
+4. always returns the length of the journal as the size. -/
 structure Correct (C : Chart) (I : Impl) : Prop where
   accepts : ∀ {s j} (r : Request) (e : Entry),
     Reachable C I s j → Accepts C j r e → (I.post s r).isSome

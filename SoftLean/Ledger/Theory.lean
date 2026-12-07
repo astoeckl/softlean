@@ -1,9 +1,9 @@
 import SoftLean.Ledger.Spec
 /-!
-# Buchungskern – Folgerungen aus der Spezifikation
+# Ledger core – consequences of the specification
 
-Sätze, die für **jede** korrekte Implementierung gelten. Einmal bewiesen,
-für alle Implementierungen wiederverwendbar (das ist der Mathlib-Gedanke).
+Theorems that hold for **every** correct implementation. Proved once,
+reusable for all implementations (this is the Mathlib idea).
 -/
 namespace SoftLean.Ledger
 
@@ -45,7 +45,7 @@ theorem sumFor_cons (p : Posting) (ps : List Posting) (a : Account) :
   unfold sumFor
   by_cases h : p.account = a <;> simp [h]
 
-/-- Über alle beteiligten Konten summiert ergibt die Wirkung einer Buchung ihre Gesamtsumme. -/
+/-- Summed over all accounts involved, the effect of a transaction equals its total. -/
 theorem sum_sumFor (accts : List Account) (ps : List Posting) (hnd : accts.Nodup)
     (h : ∀ p ∈ ps, p.account ∈ accts) :
     (accts.map (sumFor ps)).sum = (ps.map (·.amount)).sum := by
@@ -72,15 +72,15 @@ theorem balanceOf_append (j : Journal) (e : Entry) (a : Account) :
     balanceOf (j ++ [e]) a = balanceOf j a + e.txn.delta a := by
   simp [balanceOf]
 
-/-- Jeder angenommene Eintrag enthält eine zulässige Buchung. -/
+/-- Every accepted entry contains an admissible transaction. -/
 theorem Accepts.admissible {C : Chart} {j : Journal} {r : Request} {e : Entry}
     (h : Accepts C j r e) : Admissible C j e.txn := by
   cases h with
-  | buchung t h => exact h
-  | storno i o _ _ _ h => exact h
+  | txn t h => exact h
+  | reversal i o _ _ _ h => exact h
 
-/-- Was eine korrekte Implementierung annimmt, war zulässig. Erreichbar im Sinn
-der Spezifikation sind also genau die Zustände, die wirklich auftreten können. -/
+/-- Whatever a correct implementation accepts was admissible. So the states
+reachable in the sense of the specification are exactly those that can occur. -/
 theorem reachable_of_post {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.State}
     {j : Journal} {r : Request} (hr : Reachable C I s j) (hp : I.post s r = some s') :
     ∃ e, Accepts C j r e ∧ Reachable C I s' (j ++ [e]) := by
@@ -89,8 +89,8 @@ theorem reachable_of_post {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.St
   have := hc.rejects r hr hno
   simp [this] at hp
 
-/-- Ein erreichbares Journal enthält nur ausgeglichene Buchungen auf bekannten
-Konten, und seine Salden halten alle Untergrenzen ein. -/
+/-- A reachable journal contains only balanced transactions on known accounts,
+and its balances respect all floors. -/
 theorem journal_valid {C : Chart} {I : Impl} {s : I.State} {j : Journal}
     (hr : Reachable C I s j) :
     (∀ e ∈ j, e.txn.Balanced ∧ ∀ p ∈ e.txn.postings, p.account ∈ C.accounts) ∧
@@ -113,7 +113,7 @@ theorem journal_valid {C : Chart} {I : Impl} {s : I.State} {j : Journal}
       rw [balanceOf_append]
       exact ha.floors a hmem m hm
 
-/-- Summe der Journal-Salden über alle beteiligten Konten ist 0. -/
+/-- The journal balances of all accounts involved sum to 0. -/
 theorem balanceOf_sum_zero (accts : List Account) (hnd : accts.Nodup) (j : Journal)
     (hbal : ∀ e ∈ j, e.txn.Balanced)
     (hcov : ∀ e ∈ j, ∀ p ∈ e.txn.postings, p.account ∈ accts) :
@@ -130,9 +130,9 @@ theorem balanceOf_sum_zero (accts : List Account) (hnd : accts.Nodup) (j : Journ
       ih (fun u hu => hbal u (by simp [hu])) (fun u hu => hcov u (by simp [hu]))]
     simpa [Txn.total] using ht
 
-/-- **Bilanzerhaltung.** In jedem erreichbaren Zustand einer korrekten
-Implementierung ist die Summe der Salden aller Konten des Kontenplans 0.
-Geld entsteht nicht und verschwindet nicht. -/
+/-- **Conservation.** In every reachable state of a correct implementation,
+the balances of all accounts in the chart sum to 0.
+Money is neither created nor destroyed. -/
 theorem conservation {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State} {j : Journal}
     (hr : Reachable C I s j) : (C.accounts.map (I.balance s)).sum = 0 := by
   have : I.balance s = balanceOf j := by funext a; exact hc.balance_eq hr a
@@ -141,15 +141,15 @@ theorem conservation {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State} {j 
   exact balanceOf_sum_zero C.accounts C.nodup j (fun e he => (hv e he).1)
     (fun e he => (hv e he).2)
 
-/-- **Untergrenzen halten.** In jedem erreichbaren Zustand einer korrekten
-Implementierung liegt kein Konto unter seiner Untergrenze. -/
+/-- **Floors hold.** In every reachable state of a correct implementation,
+no account is below its floor. -/
 theorem floors_respected {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State}
     {j : Journal} (hr : Reachable C I s j) : FloorsOk C (I.balance s) := by
   intro a ha m hm
   rw [hc.balance_eq hr a]
   exact (journal_valid hr).2 a ha m hm
 
-/-- **Unbeteiligte Konten bleiben unverändert.** -/
+/-- **Accounts not involved stay unchanged.** -/
 theorem untouched {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.State} {j : Journal}
     {r : Request} {e : Entry} (hr : Reachable C I s j) (hp : I.post s r = some s')
     (he : Accepts C j r e) (a : Account) (ha : ∀ p ∈ e.txn.postings, p.account ≠ a) :
@@ -158,7 +158,7 @@ theorem untouched {C : Chart} {I : Impl} (hc : Correct C I) {s s' : I.State} {j 
   rw [hc.balance_eq (Reachable.step hr hp he) a, hc.balance_eq hr a, balanceOf_append, hz]
   simp
 
-/-! ## Storno -/
+/-! ## Reversal -/
 
 theorem sumFor_reverse (ps : List Posting) (a : Account) :
     sumFor (ps.map (fun p => (⟨p.account, -p.amount⟩ : Posting))) a = -sumFor ps a := by
@@ -178,45 +178,45 @@ theorem total_reverse (t : Txn) : t.reverse.total = -t.total := by
   | nil => simp
   | cons p ps ih => simp only [List.map_cons, List.sum_cons, ih]; omega
 
-/-- Die Stornobuchung einer ausgeglichenen Buchung ist ausgeglichen. -/
+/-- The reverse of a balanced transaction is balanced. -/
 theorem reverse_balanced (t : Txn) (h : t.Balanced) : t.reverse.Balanced := by
   simp only [Txn.Balanced] at *
   rw [total_reverse, h]; rfl
 
-/-- **Storno hebt die Buchung auf.** Steht zu einem Eintrag später seine
-Umkehrbuchung im Journal, stehen alle Salden so, als hätte es beide nie gegeben,
-egal was dazwischen gebucht wurde. -/
-theorem storno_cancels (j₁ j₂ : Journal) (t : Txn) (x y : Option Nat) (a : Account) :
+/-- **A reversal cancels the transaction.** If the reverse of an entry appears
+later in the journal, all balances are as if neither had ever existed,
+no matter what was posted in between. -/
+theorem reversal_cancels (j₁ j₂ : Journal) (t : Txn) (x y : Option Nat) (a : Account) :
     balanceOf (j₁ ++ [⟨t, x⟩] ++ j₂ ++ [⟨t.reverse, y⟩]) a = balanceOf (j₁ ++ j₂) a := by
   simp [balanceOf, delta_reverse]
   omega
 
-/-- **Nur einmal.** In einem erreichbaren Journal gibt es zu jedem Eintrag
-höchstens eine Stornobuchung. -/
-theorem storno_einmal {C : Chart} {I : Impl} {s : I.State} {j : Journal}
+/-- **Only once.** In a reachable journal, every entry has at most one
+reversal entry. -/
+theorem reversal_once {C : Chart} {I : Impl} {s : I.State} {j : Journal}
     (hr : Reachable C I s j) (i : Nat) :
-    (j.filter (fun e => e.stornoVon = some i)).length ≤ 1 := by
+    (j.filter (fun e => e.reversalOf = some i)).length ≤ 1 := by
   induction hr with
   | empty => simp
   | @step s s' j r e hr hp he ih =>
     rw [List.filter_append, List.length_append]
     cases he with
-    | buchung t h => simpa using ih
-    | storno k o hget hnone hfresh hadm =>
+    | txn t h => simpa using ih
+    | reversal k o hget hnone hfresh hadm =>
       by_cases hk : k = i
       · subst hk
-        have : j.filter (fun e => e.stornoVon = some k) = [] := by
+        have : j.filter (fun e => e.reversalOf = some k) = [] := by
           simpa [List.filter_eq_nil_iff] using hfresh
         simp [this]
       · simpa [hk] using ih
 
-/-- **An das Original gebunden.** Jede Stornobuchung in einem erreichbaren Journal
-verweist auf einen früheren Eintrag, der selbst keine Stornobuchung ist, und
-enthält genau dessen Umkehrbuchung. -/
-theorem storno_gebunden {C : Chart} {I : Impl} {s : I.State} {j : Journal}
+/-- **Bound to the original.** Every reversal entry in a reachable journal
+refers to an earlier entry that is not itself a reversal, and contains exactly
+the reverse of that entry's transaction. -/
+theorem reversal_bound {C : Chart} {I : Impl} {s : I.State} {j : Journal}
     (hr : Reachable C I s j) :
-    ∀ (k : Nat) (e : Entry) (i : Nat), j[k]? = some e → e.stornoVon = some i →
-      i < k ∧ ∃ o, j[i]? = some o ∧ o.stornoVon = none ∧ e.txn = o.txn.reverse := by
+    ∀ (k : Nat) (e : Entry) (i : Nat), j[k]? = some e → e.reversalOf = some i →
+      i < k ∧ ∃ o, j[i]? = some o ∧ o.reversalOf = none ∧ e.txn = o.txn.reverse := by
   induction hr with
   | empty => simp
   | @step s s' j r e hr hp he ih =>
@@ -231,8 +231,8 @@ theorem storno_gebunden {C : Chart} {I : Impl} {s : I.State} {j : Journal}
       have hue : e = u := by simpa using hk
       subst hue
       cases he with
-      | buchung t h => simp at hu
-      | storno n o hget hnone hfresh hadm =>
+      | txn t h => simp at hu
+      | reversal n o hget hnone hfresh hadm =>
         have hni : n = i := by simpa using hu
         subst hni
         have hlt' : n < j.length := (List.getElem?_eq_some_iff.mp hget).1

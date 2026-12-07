@@ -1,16 +1,16 @@
 #!/bin/sh
-# SoftLean-Gate: schlägt fehl, wenn der Code nicht vollständig vom Kernel geprüft ist.
-# 1. Verbotene Konstrukte im Quelltext (Schlupflöcher am Kernel vorbei)
-# 2. Vollständiger Neubau: alle Beweise, Axiom-Audit, Beispiele; Warnungen sind Fehler
+# SoftLean gate: fails if the code is not fully checked by the kernel.
+# 1. Forbidden constructs in the source (loopholes around the kernel)
+# 2. Full rebuild: all proofs, axiom audit, examples; warnings are errors
 set -eu
 cd "$(dirname "$0")/.."
 
 FORBIDDEN='sorry|native_decide|unsafe|implemented_by|@\[extern|@\[csimp|^[[:space:]]*axiom[[:space:]]|partial def|debug\.skipKernelTC|set_option[[:space:]]+linter'
 if grep -rnE "$FORBIDDEN" --include='*.lean' SoftLean Main.lean | grep -v '^SoftLean/Audit.lean:'; then
-  echo "GATE FEHLGESCHLAGEN: verbotenes Konstrukt gefunden" >&2
+  echo "GATE FAILED: forbidden construct found" >&2
   exit 1
 fi
 
 rm -rf .lake/build
 lake build --wfail
-echo "GATE BESTANDEN"
+echo "GATE PASSED"
