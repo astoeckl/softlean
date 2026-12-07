@@ -322,4 +322,108 @@ theorem reversal_bound {C : Chart} {I : Impl} {s : I.State} {j : Journal}
         have hlt' : n < j.length := (List.getElem?_eq_some_iff.mp hget).1
         exact ⟨hlt', o, by rw [List.getElem?_append_left hlt']; exact hget, hnone, rfl⟩
 
+/-! ## Replaying a journal
+
+The journal determines the state. These theorems are the basis for persistence:
+a ledger can be stored as the list of its requests and rebuilt by replaying them. -/
+
+/-- The request that produced a journal entry. -/
+def Entry.request (e : Entry) : Request :=
+  match e.reversalOf with
+  | none => .txn e.txn
+  | some i => .reversal i
+
+/-- An accepted request can be read back from the entry it produced. -/
+theorem Accepts.request_eq {C : Chart} {j : Journal} {r : Request} {e : Entry}
+    (h : Accepts C j r e) : e.request = r := by
+  cases h <;> rfl
+
+/-- Execute the requests one after the other, starting from state `s`.
+Stops at the first rejected request and returns its reason. -/
+def replayFrom (I : Impl) : I.State → List Request → Except Reason I.State
+  | s, [] => .ok s
+  | s, r :: rs =>
+    match I.post s r with
+    | .ok s' => replayFrom I s' rs
+    | .error ρ => .error ρ
+
+/-- Execute the requests one after the other, starting from the empty ledger. -/
+def replay (I : Impl) (rs : List Request) : Except Reason I.State :=
+  replayFrom I I.empty rs
+
+theorem replayFrom_append {I : Impl} {s s' : I.State} {rs : List Request}
+    (rs' : List Request) (h : replayFrom I s rs = .ok s') :
+    replayFrom I s (rs ++ rs') = replayFrom I s' rs' := by
+  induction rs generalizing s with
+  | nil =>
+    cases h
+    rfl
+  | cons r rs ih =>
+    cases hp : I.post s r with
+    | ok s₁ =>
+      simp only [replayFrom, hp, List.cons_append] at h ⊢
+      exact ih h
+    | error ρ => simp [replayFrom, hp] at h
+
+/-- **Replay restores the ledger.** Replaying the requests of a reachable
+journal succeeds and leads to a state with exactly that journal. -/
+theorem replay_journal {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State}
+    {j : Journal} (hr : Reachable C I s j) :
+    ∃ s', replay I (j.map Entry.request) = .ok s' ∧ Reachable C I s' j := by
+  induction hr with
+  | empty => exact ⟨I.empty, rfl, .empty⟩
+  | @step s s₂ j r e hr hp he ih =>
+    obtain ⟨s₁, h₁, hr₁⟩ := ih
+    obtain ⟨s₃, hp₃⟩ := hc.accepts r e hr₁ he
+    refine ⟨s₃, ?_, .step hr₁ hp₃ he⟩
+    unfold replay at h₁ ⊢
+    rw [List.map_append, replayFrom_append _ h₁]
+    simp [replayFrom, he.request_eq, hp₃]
+
+theorem replayFrom_reachable {C : Chart} {I : Impl} (hc : Correct C I)
+    (rs : List Request) {s s' : I.State} {j : Journal} (hr : Reachable C I s j)
+    (h : replayFrom I s rs = .ok s') :
+    ∃ j', Reachable C I s' (j ++ j') ∧ j'.map Entry.request = rs := by
+  induction rs generalizing s j with
+  | nil =>
+    cases h
+    exact ⟨[], by simpa using hr, rfl⟩
+  | cons r rs ih =>
+    cases hp : I.post s r with
+    | ok s₁ =>
+      simp only [replayFrom, hp] at h
+      obtain ⟨e, he, hr₁⟩ := reachable_of_post hc hr hp
+      obtain ⟨j', hr', hm⟩ := ih hr₁ h
+      exact ⟨e :: j', by simpa [List.append_assoc] using hr', by simp [he.request_eq, hm]⟩
+    | error ρ => simp [replayFrom, hp] at h
+
+/-- **Whatever replays is valid.** If replaying a list of requests succeeds,
+the resulting state is reachable, and its journal consists of exactly those
+requests. An invalid or manipulated list cannot produce a state. -/
+theorem replay_reachable {C : Chart} {I : Impl} (hc : Correct C I)
+    {rs : List Request} {s : I.State} (h : replay I rs = .ok s) :
+    ∃ j, Reachable C I s j ∧ j.map Entry.request = rs := by
+  obtain ⟨j, hr, hm⟩ := replayFrom_reachable hc rs .empty h
+  exact ⟨j, by simpa using hr, hm⟩
+
+/-- The first `n` values of `f` that exist, in order. -/
+def collect {α} (f : Nat → Option α) : Nat → List α
+  | 0 => []
+  | n + 1 => collect f n ++ (f n).toList
+
+theorem collect_getElem? {α} (l : List α) (n : Nat) :
+    collect (fun i => l[i]?) n = l.take n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [collect, ih, List.take_add_one]
+
+/-- The journal as read from a state through the interface. -/
+def journalOf (I : Impl) (s : I.State) : Journal := collect (I.entry s) (I.size s)
+
+/-- Reading the journal from a correct implementation returns the journal. -/
+theorem journalOf_eq {C : Chart} {I : Impl} (hc : Correct C I) {s : I.State}
+    {j : Journal} (hr : Reachable C I s j) : journalOf I s = j := by
+  have hf : I.entry s = fun i => j[i]? := funext (hc.entry_eq hr)
+  rw [journalOf, hf, hc.size_eq hr, collect_getElem?, List.take_length]
+
 end SoftLean.Ledger

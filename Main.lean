@@ -41,3 +41,12 @@ def main : IO Unit := do
   for a in exampleChart.accounts do
     IO.println s!"account {a}: {balance s a}"
   IO.println s!"sum: {(exampleChart.accounts.map (balance s)).sum}"
+  IO.println "stored form:"
+  let st := save (impl exampleChart) s
+  for line in st do
+    IO.println s!"  {" ".intercalate line}"
+  match load (impl exampleChart) st with
+  | .ok s' =>
+    let same := exampleChart.accounts.all (fun a => balance s' a == balance s a)
+    IO.println s!"loaded again: {size s'} entries, balances unchanged: {same}"
+  | .error _ => IO.println "loading failed"

@@ -1,5 +1,6 @@
 import SoftLean.Audit
 import SoftLean.Ledger.Proof
+import SoftLean.Ledger.Store
 /-!
 # Ledger core – gate
 
@@ -14,6 +15,8 @@ example (C : Chart) : Correct C (impl C) := correct C
 #assert_axioms correct conservation floors_respected untouched journal_valid
   reachable_of_post reversal_cancels reversal_once reversal_bound reverse_balanced
   Justified.not_accepts exists_reason error_not_accepts
+  replay_journal replay_reachable journalOf_eq decode_encode
+  load_save load_save_same load_reachable
 
 -- The consequences, applied to the concrete implementation
 example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
@@ -93,5 +96,40 @@ def tx (t : Txn) : Request := .txn t
   (fun s => (entry s 2).map (·.reversalOf)) = some (some (some 1))
 #guard (after [tx deposit, tx withdrawal, .reversal 1]).map
   (fun s => (entry s 3).isNone) = some true
+
+-- Persistence
+
+/-- The recovery theorem, applied to the concrete implementation. -/
+example (C : Chart) {s : State} {j : Journal} (hr : Reachable C (impl C) s j) :
+    ∃ s', load (impl C) (save (impl C) s) = .ok s' ∧ Reachable C (impl C) s' j :=
+  load_save (correct C) hr
+
+def stored (rs : List Request) : Option Stored :=
+  (after rs).map (save (impl exampleChart))
+
+/-- Load a stored ledger; on success the balance of account `a`. -/
+def loadBalance (st : Stored) (a : Account) : Option Int :=
+  (load (impl exampleChart) st).toOption.map (balance · a)
+
+/-- The error with which loading a stored ledger fails, if it does. -/
+def loadError (st : Stored) : Option LoadError :=
+  match load (impl exampleChart) st with
+  | .ok _ => none
+  | .error e => some e
+
+-- the stored form: one line per request
+#guard stored [tx deposit, tx withdrawal, .reversal 1] = some
+  [["0", "1", "100000", "2", "-100000"], ["0", "3", "20000", "1", "-20000"], ["1", "1"]]
+-- loading it restores the balances
+#guard (stored [tx deposit, tx withdrawal, .reversal 1]).map (loadBalance · 1)
+  = some (some 100000)
+-- a stored request that breaks the rules is rejected when loading
+#guard loadError [["0", "1", "500", "2", "-400"]] = some (.rejected .unbalanced)
+#guard loadError [["0", "1", "100000", "2", "-100000"], ["1", "0"], ["1", "0"]]
+  = some (.rejected .alreadyReversed)
+-- lines that are not requests are malformed
+#guard loadError [["7"]] = some .malformed
+#guard loadError [["0", "1", "x"]] = some .malformed
+#guard loadError [["0", "1", "500", "2"]] = some .malformed
 
 end SoftLean.Ledger
