@@ -1,6 +1,14 @@
 # SoftLean – Documentation
 
-This documentation describes the current state of the prototype: how the repository is laid out, what the ledger core guarantees, how the gate works, and how to use and extend the core.
+This documentation describes the current state of the prototype: a verified ledger core, and around it a small bookkeeping application that runs in the browser. It covers how the repository is laid out, what the core guarantees, how the gate works, how to use the core as a library, as a process and through the web page, and how to extend all of it.
+
+The prototype has three layers, and only the innermost is proved:
+
+| Layer | Files | Status |
+|---|---|---|
+| Ledger core | `SoftLean/Ledger/` | specified and proved in Lean |
+| `ledgerd`, the core as a process | `Server.lean` | not verified; the type checker ensures it holds only valid ledgers |
+| Web server and page | `web/` | not verified; reaches the ledger only through `ledgerd` |
 
 The rationale for the approach (why Lean 4, which alternatives exist, where the project is heading) is in [CONCEPT.md](../CONCEPT.md). The [README](../README.md) gives a short introduction.
 
@@ -31,6 +39,8 @@ The code is organised around a single question: whom do you have to believe?
 | Proof | anyone, including an AI | the Lean kernel |
 
 So the implementation and the proof may be faulty, unreadable or from an unreliable source. If the kernel accepts the proof, the implementation satisfies the specification. A wrong proof is not accepted.
+
+The programs around the core, `ledgerd` and the web page, are outside this table: nobody proves them, and tests check them only by example. They are built so that their mistakes stay harmless for the ledger itself. They can only pass requests to the core, and the core accepts exactly the admissible ones. A mistake in them can send a different request than the user meant or show an answer wrongly; it cannot produce a ledger that breaks the rules. The [limits](#11-limits-of-the-guarantee) say precisely where this line runs.
 
 What you have to believe is therefore:
 
@@ -80,7 +90,26 @@ Spec ──► Theory ──► Store ──┐
 
 `Theory` and `Store` do not know the implementation. Their theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
 
-The project uses only Lean itself and its standard library `Std`, no Mathlib.
+The project uses only Lean itself and its standard library `Std`, no Mathlib. The web server uses only the Python standard library, and the page no JavaScript libraries.
+
+### The layers at run time
+
+```text
+browser ── HTTP, JSON ──► web/server.py ── one JSON line ──► ledgerd ── Book.post ──► core
+ page                     (Python)         stdin / stdout    (Lean)                   (proved)
+                                                                │
+                                                                └── appends to the journal file
+```
+
+What happens when someone presses **Post** on the page:
+
+1. The page turns the typed amounts into cents and sends the postings to `POST /api/post`.
+2. The web server writes them as one `post` line to the standard input of `ledgerd`.
+3. `ledgerd` parses the line and calls `Book.post`. The core decides: it returns either the new ledger or a reason.
+4. If the request was accepted, `ledgerd` appends it to the journal file and only then answers and switches to the new ledger.
+5. The answer travels back unchanged. The page shows the entry number or the reason, and reloads balances and journal.
+
+Only step 3 is covered by the proof. Steps 1, 2, 4 and 5 are ordinary code.
 
 ## 3. Setting up, building, checking
 
@@ -92,7 +121,7 @@ Enable the pre-push hook once per clone:
 git config core.hooksPath .githooks
 ```
 
-Check everything (forbidden constructs, full rebuild, axiom audit, examples):
+Check everything (forbidden constructs, full rebuild, axiom audit, examples, smoke tests):
 
 ```bash
 ./scripts/gate.sh
@@ -136,6 +165,14 @@ stored form:
   1 1
 loaded again: 3 entries, balances unchanged: true
 ```
+
+Start the web page, after `lake build`, and open http://localhost:8080:
+
+```bash
+python3 web/server.py --journal journal.txt
+```
+
+The options and the routes are described under [In the browser: the web page](#in-the-browser-the-web-page).
 
 ## 4. The ledger core: domain model
 
@@ -248,7 +285,7 @@ A specification can be wrong in two ways, and no proof notices either:
 
 ## 6. Proved theorems
 
-The theorems are in [Theory.lean](../SoftLean/Ledger/Theory.lean), those about the storage format in [Store.lean](../SoftLean/Ledger/Store.lean), the main theorem in [Proof.lean](../SoftLean/Ledger/Proof.lean). Each is checked by the kernel and covered by the axiom audit.
+The theorems are in [Theory.lean](../SoftLean/Ledger/Theory.lean), those about the storage format in [Store.lean](../SoftLean/Ledger/Store.lean), those about `Book` in [Book.lean](../SoftLean/Ledger/Book.lean), the main theorem in [Proof.lean](../SoftLean/Ledger/Proof.lean). Each is checked by the kernel and covered by the axiom audit.
 
 ### Main theorem
 
@@ -356,7 +393,7 @@ When a transaction fails the check, `explain` determines the reason: the first v
 | `journal` | The stored journal is `j`. |
 | `reversed` | A number is in the hash set exactly if some entry in `j` reverses it. |
 
-The proof proceeds in three steps:
+The proof proceeds in four steps:
 
 1. `impl_inv`: The invariant holds in every reachable state.
 2. `post_of_accepts` and `accepts_of_post`: Under the invariant, `post` accepts exactly the admissible requests.
@@ -415,10 +452,22 @@ The hook can be bypassed locally, the check on GitHub cannot: `main` accepts no 
 - Whether the specification is right in the domain. That remains a human's job.
 - Theorems that are not in the `#assert_axioms` list. A new theorem has to be added there, otherwise only the text search applies to it.
 - The text search is coarse. It also triggers if one of the words occurs in a comment. That is intended: better a false alarm than a gap.
+- The Python and HTML files in `web/`. The text search and the kernel do not apply to them; only the smoke test runs them.
+- The two smoke tests cover the cases written into them and nothing else. They show that the programs start and answer as expected on those cases.
 
 ## 9. Using the core
 
-The core is a Lean library. You define a chart of accounts, call `post`, and can apply the theorems to your own chart.
+There are three ways to use the core, from the inside out:
+
+| Way | For whom | What you get |
+|---|---|---|
+| Lean library | Lean code | `post`, `save`, `load`, and the theorems applied to your own chart |
+| [`ledgerd`](#as-a-process-ledgerd) | programs in any language | a JSON protocol over standard input and output, and a journal file |
+| [Web page](#in-the-browser-the-web-page) | a person | posting, reversing and viewing in the browser |
+
+### As a Lean library
+
+You define a chart of accounts, call `post`, and can apply the theorems to your own chart.
 
 ```lean
 import SoftLean
@@ -470,6 +519,8 @@ A chart comes with two proof obligations: `nodup` (no account occurs twice) and 
 `save` and `load` take the implementation as an argument, here `impl myChart`. Writing the lines to a file and reading them back is up to the caller: join the tokens of a line with spaces and the lines with newlines, and split them again when reading.
 
 On rejection, `post` returns `.error ρ` with a reason `ρ` that is proved to apply. Turning the reason into a message for a user is up to the caller; the demo program shows one way.
+
+A program that keeps a ledger over time should hold it as a `Book` rather than as a bare `State`, see [The interface for programs: `Book`](#the-interface-for-programs-book). `Server.lean` is the example for this.
 
 ### As a process: `ledgerd`
 
@@ -572,11 +623,21 @@ A different implementation needs its own file with a value of type `Impl` and a 
 
 A new building block follows the same pattern in its own directory `SoftLean/<Name>/` with the five files `Spec`, `Theory`, `Impl`, `Proof`, `Gate`, registered in `SoftLean.lean`. The `#assert_axioms` command is not tied to the ledger core.
 
+### Extending `ledgerd` and the web page
+
+This code is not verified, so the rule is about where it may touch the ledger:
+
+- `Server.lean` holds the ledger only as a `Book` and changes it only through `Book.post`. A new operation that changes the ledger is a new kind of `Request` in the specification first, not a shortcut in the server.
+- A new query, such as a filtered journal, reads from the `Book` through `balance`, `size` and `entry` and needs no change to the core.
+- The web server passes requests on and keeps no ledger state. Anything it or the page computes from the answers is display, and is described as unverified.
+- A change to the protocol goes into [scripts/smoke.requests](../scripts/smoke.requests) and [scripts/smoke.expected](../scripts/smoke.expected), a change to the routes into [scripts/web_smoke.py](../scripts/web_smoke.py), and both into [section 9](#9-using-the-core).
+
 ### Rules for contributions
 
 - Changes come through a pull request; the `gate` check must be green.
 - None of the forbidden constructs, not even temporarily on `main`.
 - A change to `Spec.lean` is called out explicitly in the pull request, so that someone reads it.
+- Unverified code is named as such, in the file itself and in this documentation.
 
 ## 11. Limits of the guarantee
 
@@ -600,21 +661,38 @@ Also outside the proof are running time and memory use, behaviour when memory ru
 - no concurrency
 - full reversal only; a reversal entry cannot itself be reversed
 
+### What the application cannot do
+
+- no login and no users; the web server is for one person on their own machine
+- no text, date or document reference on an entry: the core stores postings only, and the page adds nothing of its own
+- no editing of the chart of accounts in the page; it is the JSON file given at start
+- one ledger per `ledgerd` process and per journal file
+- no protection of the journal file against being replaced by a different valid one, and no backup
+- no reports beyond balances and the journal
+
 ### Known peculiarities
 
 - A reversal can fail at a floor if the money has already been moved on.
 - If several reasons apply to a rejected request, only one is reported, and the specification does not fix which.
 - Submitting a reverse transaction by hand as an ordinary transaction bypasses the reversal rules. The core cannot tell it apart from a legitimate counter-entry.
+- The page shows amounts with two decimals and a thousands separator, and accepts both `.` and `,` as the decimal mark. `ledgerd` and the journal file know only whole cents.
+- Changing the chart file between two starts can make an existing journal file fail to load, for example if an account it uses was removed or a floor was raised. `ledgerd` then refuses to start and names the reason.
 
 ## 12. Glossary
 
 | Term | Meaning |
 |---|---|
 | Axiom audit | check of which axioms a theorem depends on; here via `#assert_axioms` |
+| Book | a ledger state together with the proof that it is reachable; the only form in which programs around the core hold a ledger |
 | Gate | the overall check that must pass before code reaches `main` |
+| Journal file | the file in which `ledgerd` keeps the accepted requests, one line each; the ledger is rebuilt from it at start |
 | Invariant | a statement that holds in every reachable state; in the proof, the link between state and journal |
 | Kernel | the small part of Lean that checks proofs; it alone has to be believed |
+| `ledgerd` | the program that runs the core as a process and speaks JSON over standard input and output |
 | Loophole | a language construct by which something counts as proved without being checked by the kernel, such as `sorry` |
+| Reachable | a state that arose from the empty ledger through admissible requests only |
+| Replay | executing stored requests one after the other through the core; this is how a ledger is loaded |
+| Smoke test | a short run of a built program against fixed inputs; shows that it works on those, proves nothing |
 | Specification | the formal statement of what a correct program is |
 | Standard axioms | `propext`, `Classical.choice`, `Quot.sound`; the basic assumptions customary in Lean |
 | Trusted base | everything that has to be right for the guarantee to hold, without being checked itself |

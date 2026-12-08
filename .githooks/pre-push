@@ -13,7 +13,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   git archive "$local_sha" | tar -x -C "$tmp"
   echo "pre-push: gate for $local_ref ($(git rev-parse --short "$local_sha"))" >&2
   if ! "$tmp/scripts/gate.sh" >"$tmp/gate.log" 2>&1; then
-    grep -E "error|GATE|audit failed|:[0-9]+:" "$tmp/gate.log" | head -20 >&2
+    grep -E "error|GATE|audit failed|smoke|:[0-9]+:" "$tmp/gate.log" | head -20 >&2
     echo "pre-push: push aborted." >&2
     exit 1
   fi

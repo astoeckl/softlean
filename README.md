@@ -6,7 +6,7 @@ The idea: an AI may be as unreliable as it likes, as long as a small, trustworth
 
 The full concept, with a comparison of languages, the architecture and the risks, is in [CONCEPT.md](CONCEPT.md). How the prototype is built, what it proves and how to use and extend it is described in the [documentation](docs/DOCUMENTATION.md).
 
-**Status:** early prototype. There is one verified building block, no library yet.
+**Status:** early prototype. There is one verified building block, a ledger core, and a small bookkeeping application around it that runs in the browser. There is no library yet.
 
 ## What exists so far: a verified ledger core
 
@@ -57,7 +57,7 @@ The implementation checks floors only for the accounts a transaction touches, an
 
 ## Building and checking
 
-You need [elan](https://github.com/leanprover/elan); the matching Lean version is picked automatically from `lean-toolchain`.
+You need [elan](https://github.com/leanprover/elan); the matching Lean version is picked automatically from `lean-toolchain`. The web page and its test need Python 3, without any packages.
 
 ```bash
 ./scripts/gate.sh
@@ -67,7 +67,8 @@ The gate fails if
 
 - the source contains a construct that bypasses the kernel (`sorry`, `native_decide`, `unsafe`, `implemented_by`, custom axioms and others),
 - a proof does not go through or a warning occurs,
-- a checked theorem depends on anything other than Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
+- a checked theorem depends on anything other than Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),
+- `ledgerd` or the web server does not answer a fixed sequence of requests as expected.
 
 The demo program posts transactions against an example chart of accounts, rejects inadmissible ones with their reason, reverses one, refuses the second reversal attempt, lists the journal, and saves and reloads the ledger:
 
