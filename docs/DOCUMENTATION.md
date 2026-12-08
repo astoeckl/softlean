@@ -58,9 +58,12 @@ SoftLean/Ledger/Book.lean     Interface for programs around the core
 SoftLean/Ledger/Gate.lean     Axiom audit and executable examples
 Main.lean                     Demo program
 Server.lean                   ledgerd: the core as a process    (not verified)
+web/server.py                 Web server in front of ledgerd    (not verified)
+web/index.html                The page it serves                (not verified)
 examples/chart.json           Example chart of accounts for ledgerd
 scripts/gate.sh               the gate
 scripts/smoke.sh              Smoke test of ledgerd, part of the gate
+scripts/web_smoke.py          Smoke test of the web server, part of the gate
 .githooks/pre-push            runs the gate before every push
 .github/workflows/gate.yml    runs the gate on GitHub
 ```
@@ -72,7 +75,7 @@ Spec ──► Theory ──► Store ──┐
   │                         ▼
   └────► Impl ──► Proof ──► Book ──► Gate ◄── Audit
                               │
-                              └────► Server (ledgerd)
+                              └────► Server (ledgerd) ◄── web/server.py ◄── browser
 ```
 
 `Theory` and `Store` do not know the implementation. Their theorems therefore hold for every implementation that satisfies the specification, not only for the existing one.
@@ -81,7 +84,7 @@ The project uses only Lean itself and its standard library `Std`, no Mathlib.
 
 ## 3. Setting up, building, checking
 
-You need [elan](https://github.com/leanprover/elan), Lean's version manager. elan picks the Lean version itself from `lean-toolchain`.
+You need [elan](https://github.com/leanprover/elan), Lean's version manager. elan picks the Lean version itself from `lean-toolchain`. The web page and its test in the gate also need Python 3, without any packages.
 
 Enable the pre-push hook once per clone:
 
@@ -394,8 +397,8 @@ The gate is where "there is a proof" turns into "the proof was checked and bypas
 3. **Type of the main theorem.** `Gate.lean` requires that `correct` proves exactly the statement `Correct C (impl C)`.
 4. **Axiom audit.** `#assert_axioms` from [Audit.lean](../SoftLean/Audit.lean) aborts the build if one of the named theorems depends on anything other than the three standard axioms. This also catches a loophole that comes in through a detour or a dependency and that the text search does not see.
 5. **Executable examples.** 29 `#guard` lines compute concrete sequences against an example chart of accounts, including the reason reported for each rejection and saving and loading. They prove nothing new, but show that the specification admits and rejects what is expected.
-
 6. **Smoke test of `ledgerd`.** [scripts/smoke.sh](../scripts/smoke.sh) runs a fixed sequence of requests against the built binary and compares the responses with the expected ones, restarts on the journal file that was written, and checks that a manipulated journal file is refused. This is a test, not a proof.
+7. **Smoke test of the web server.** [scripts/web_smoke.py](../scripts/web_smoke.py) starts the web server on a free port and checks that postings and reversals arrive, that rejections come back with their reason, that the server refuses what it should refuse, and that a restart shows the same state. Also a test, not a proof.
 
 ### Where it runs
 
@@ -511,6 +514,41 @@ An accepted request is written to the journal file and flushed before it is answ
 
 Requests are processed strictly one after the other. A caller that serves several users has to send their requests through this one process.
 
+### In the browser: the web page
+
+[web/server.py](../web/server.py) starts one `ledgerd` process and serves [web/index.html](../web/index.html). It uses only the Python standard library. Build first, so that the `ledgerd` binary exists.
+
+```bash
+lake build
+```
+
+```bash
+python3 web/server.py --journal journal.txt
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--chart` | `examples/chart.json` | chart of accounts |
+| `--journal` | `journal.txt` | journal file; created if missing |
+| `--port` | `8080` | port on `localhost` |
+| `--ledgerd` | `.lake/build/bin/ledgerd` | the binary to start |
+
+The page shows the accounts with floor and balance, a form for a transaction with any number of lines, and the journal with a button to reverse an entry. A rejection appears with the reason the core reported. The form does not check whether debit and credit match; it sends the transaction and lets the core decide.
+
+The server offers three routes besides the page:
+
+| Route | Body | Passed to `ledgerd` as |
+|---|---|---|
+| `GET /api/state` | | `balances` and `journal`, answered together as `{"balances":…,"sum":…,"journal":…,"ok":true}` |
+| `POST /api/post` | `{"postings":[…]}` | `post` |
+| `POST /api/reverse` | `{"entry":n}` | `reverse` |
+
+The answer to a `POST` is the response of `ledgerd`, unchanged. The HTTP status is 200 if it was accepted, 422 for `rejected`, 400 for `badRequest`, 500 for `storage`, and 502 if `ledgerd` is no longer running.
+
+The server keeps no state of its own. It sends the requests of all browser windows through the one process, one at a time. If `ledgerd` refuses to start, for example because of a manipulated journal file, the server prints the reason and exits.
+
+There is no login. The server therefore listens on `127.0.0.1` only, answers only requests addressed to `localhost` or `127.0.0.1`, and accepts a `POST` only with the content type `application/json`, so that another website open in the same browser cannot post through it. It is meant for one person on their own machine, not for a network.
+
 ## 10. Extending
 
 ### Adding a domain requirement
@@ -547,6 +585,8 @@ A new building block follows the same pattern in its own directory `SoftLean/<Na
 What is proved is a statement about the Lean definition of the implementation. In terms of the guarantee levels from [CONCEPT.md](../CONCEPT.md), this is level S3. It is not proved that the compiled program behaves the same way: the compiler, the runtime and the parts of the hash map written in C belong to the trusted base.
 
 `ledgerd` is not verified. Parsing the JSON requests, formatting the responses, splitting the journal file into tokens and all file I/O are ordinary code. The type of `Book` guarantees that this code cannot bring the ledger into an invalid state; it does not guarantee that a request is parsed as the caller meant it or that a balance is printed correctly. The request loop uses `repeat` from Lean's library, which is not shown to terminate, as befits a server.
+
+The web server and the page are not verified either, and are not written in Lean. They cannot bring the ledger into an invalid state, because they reach it only through `ledgerd`. They can still be wrong in what they send and show: the page turns a typed amount into cents and cents into text, decides which line is a debit and which a credit, and offers the reverse button from its own reading of the journal. The gate does not look at this code beyond the smoke test.
 
 Persistence is proved down to lines of decimal tokens. Not proved: joining and splitting those lines, writing and reading the file, and what happens if the program crashes in the middle of writing.
 
