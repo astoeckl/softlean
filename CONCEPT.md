@@ -182,6 +182,8 @@ Every artefact carries a **certificate**: hash of the specification, list of axi
 3. **Measure:** How often does the AI close the proof without help? How readable are the specifications for non-experts? How stable are proofs under change?
 4. **Only then:** specification DSL, SoftLib structure, Rust path.
 
+Status as of 2026-12-08: step 2 exists for the ledger core, with the CI gate and axiom audit but without a certificate, and with a small application around the core. It is described in the [documentation](docs/DOCUMENTATION.md). Steps 1, 3 and 4 are open.
+
 ## 8. Open decisions
 
 - **Target domain** of the first prototype
