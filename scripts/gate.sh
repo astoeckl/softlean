@@ -2,7 +2,7 @@
 # SoftLean gate: fails if the code is not fully checked by the kernel.
 # 1. Forbidden constructs in the source (loopholes around the kernel)
 # 2. Full rebuild: all proofs, axiom audit, examples; warnings are errors
-# 3. Smoke test of the ledgerd process
+# 3. Smoke tests of the ledgerd process and of the web server
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -15,4 +15,5 @@ fi
 rm -rf .lake/build
 lake build --wfail
 ./scripts/smoke.sh
+python3 scripts/web_smoke.py
 echo "GATE PASSED"

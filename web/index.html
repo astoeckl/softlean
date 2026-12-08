@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftLean Ledger</title>
+<style>
+  :root {
+    --paper: #f6f3ea; --sheet: #fffdf7; --ink: #1d2a26; --soft: #5f6b66;
+    --rule: #d9d3c2; --accent: #1f5c4a; --bad: #a3321f; --bad-bg: #f7e4de; --ok-bg: #e1efe6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #141a18; --sheet: #1b2320; --ink: #e8e4d8; --soft: #9aa59f;
+      --rule: #33403b; --accent: #7fc4a9; --bad: #f0907c; --bad-bg: #3a211c; --ok-bg: #1d3329;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { border-bottom: 3px double var(--ink); padding-bottom: 14px; margin-bottom: 24px; }
+  h1 { font: 600 30px/1.1 "Iowan Old Style", Palatino, Georgia, serif; margin: 0; letter-spacing: .01em; }
+  header p { margin: 6px 0 0; color: var(--soft); max-width: 62ch; }
+  h2 {
+    font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--soft);
+    margin: 0 0 10px; font-weight: 600;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--sheet); border: 1px solid var(--rule); padding: 18px 20px; }
+  section.wide { margin-top: 20px; }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left; font-size: 12px; font-weight: 600; color: var(--soft);
+    border-bottom: 1px solid var(--ink); padding: 4px 8px 4px 0;
+  }
+  td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th.num { padding-right: 0; } td.num { padding-right: 0; }
+  tfoot td { border-bottom: none; border-top: 1px solid var(--ink); font-weight: 600; }
+  .muted { color: var(--soft); }
+  .neg { color: var(--bad); }
+  input, select, button { font: inherit; color: inherit; }
+  input, select {
+    width: 100%; padding: 6px 8px; background: var(--paper);
+    border: 1px solid var(--rule); border-radius: 2px;
+  }
+  input.num { text-align: right; }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    padding: 6px 14px; border: 1px solid var(--ink); background: transparent;
+    border-radius: 2px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--sheet); font-weight: 600; }
+  button.small { padding: 2px 9px; font-size: 13px; }
+  button.plain { border-color: transparent; color: var(--soft); padding: 4px 8px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .lines td { border-bottom: none; padding: 3px 6px 3px 0; }
+  .lines td:first-child { width: 44%; }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  .actions .spacer { flex: 1; }
+  #message { margin: 0 0 20px; padding: 10px 14px; border-left: 4px solid var(--accent); background: var(--ok-bg); }
+  #message.bad { border-color: var(--bad); background: var(--bad-bg); }
+  #message[hidden] { display: none; }
+  .tag { font-size: 12px; color: var(--soft); border: 1px solid var(--rule); padding: 0 6px; border-radius: 9px; white-space: nowrap; }
+  .entry-no { font-variant-numeric: tabular-nums; color: var(--soft); width: 3.5em; }
+  .posting { display: flex; justify-content: space-between; gap: 16px; }
+  footer { margin-top: 24px; color: var(--soft); font-size: 13px; max-width: 80ch; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>SoftLean Ledger</h1>
+    <p>Every posting is accepted or rejected by the verified core. This page only sends requests and shows the answers.</p>
+  </header>
+
+  <p id="message" role="status" aria-live="polite" hidden></p>
+
+  <div class="grid">
+    <section aria-labelledby="h-accounts">
+      <h2 id="h-accounts">Accounts</h2>
+      <table>
+        <thead><tr><th>No.</th><th>Name</th><th class="num">Floor</th><th class="num">Balance</th></tr></thead>
+        <tbody id="accounts"></tbody>
+        <tfoot><tr><td colspan="3">Sum of all balances</td><td class="num" id="sum"></td></tr></tfoot>
+      </table>
+    </section>
+
+    <section aria-labelledby="h-new">
+      <h2 id="h-new">New transaction</h2>
+      <form id="form" autocomplete="off">
+        <table class="lines">
+          <thead><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th></th></tr></thead>
+          <tbody id="lines"></tbody>
+          <tfoot><tr><td>Total</td><td class="num" id="total-debit"></td><td class="num" id="total-credit"></td><td></td></tr></tfoot>
+        </table>
+        <div class="actions">
+          <button type="button" id="add-line">Add line</button>
+          <span class="spacer"></span>
+          <button type="submit" class="primary">Post</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <section class="wide" aria-labelledby="h-journal">
+    <h2 id="h-journal">Journal</h2>
+    <table>
+      <thead><tr><th>Entry</th><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th></th></tr></thead>
+      <tbody id="journal"></tbody>
+    </table>
+    <p id="journal-empty" class="muted" hidden>No entries yet. Post a transaction to start the journal.</p>
+  </section>
+
+  <footer>
+    Amounts are kept as whole cents. Positive amounts are debits, negative amounts are credits.
+    The conversion between what you type and cents, and the display of amounts, happen on this page and are not verified.
+  </footer>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let accounts = [];
+
+function el(tag, props, ...children) {
+  const node = Object.assign(document.createElement(tag), props || {});
+  node.append(...children);
+  return node;
+}
+
+// cents (integer) to "1,234.56"
+function money(cents) {
+  const abs = Math.abs(cents);
+  const whole = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+$)/g, ",");
+  return (cents < 0 ? "−" : "") + whole + "." + String(abs % 100).padStart(2, "0");
+}
+
+// "12", "12.5", "12,50" to cents; null if it is not an amount
+function parseAmount(text) {
+  const t = text.trim().replace(",", ".");
+  const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) return null;
+  return Number(m[1]) * 100 + Number((m[2] || "").padEnd(2, "0"));
+}
+
+function say(text, bad) {
+  const box = $("message");
+  box.textContent = text;
+  box.className = bad ? "bad" : "";
+  box.hidden = false;
+}
+
+function accountName(id) {
+  const a = accounts.find(a => a.account === id);
+  return a ? `${id} ${a.name}` : String(id);
+}
+
+async function call(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return response.json();
+}
+
+function addLine() {
+  const select = el("select", { ariaLabel: "Account" });
+  for (const a of accounts) select.append(el("option", { value: a.account }, `${a.account} ${a.name}`));
+  const debit = el("input", { className: "num", inputMode: "decimal", placeholder: "0.00", ariaLabel: "Debit" });
+  const credit = el("input", { className: "num", inputMode: "decimal", placeholder: "0.00", ariaLabel: "Credit" });
+  const remove = el("button", { type: "button", className: "plain", ariaLabel: "Remove line" }, "×");
+  const row = el("tr", null, el("td", null, select), el("td", null, debit), el("td", null, credit), el("td", null, remove));
+  remove.onclick = () => { row.remove(); totals(); };
+  debit.oninput = credit.oninput = totals;
+  $("lines").append(row);
+}
+
+function readLines() {
+  const postings = [];
+  for (const row of $("lines").rows) {
+    const [debitBox, creditBox] = row.querySelectorAll("input");
+    const account = Number(row.querySelector("select").value);
+    for (const [box, sign] of [[debitBox, 1], [creditBox, -1]]) {
+      if (box.value.trim() === "") continue;
+      const cents = parseAmount(box.value);
+      if (cents === null) return { error: `“${box.value}” is not an amount. Use digits with up to two decimals, for example 250.00.`, box };
+      if (cents !== 0) postings.push({ account, amount: sign * cents });
+    }
+  }
+  return { postings };
+}
+
+function totals() {
+  let debit = 0, credit = 0;
+  for (const p of readLines().postings || []) p.amount > 0 ? debit += p.amount : credit -= p.amount;
+  $("total-debit").textContent = money(debit);
+  $("total-credit").textContent = money(credit);
+}
+
+function resetForm() {
+  $("lines").replaceChildren();
+  addLine(); addLine();
+  if (accounts.length > 1) $("lines").rows[1].querySelector("select").selectedIndex = 1;
+  totals();
+}
+
+function render(state) {
+  accounts = state.balances;
+  $("accounts").replaceChildren(...accounts.map(a => el("tr", null,
+    el("td", { className: "muted" }, String(a.account)),
+    el("td", null, a.name),
+    el("td", { className: "num muted" }, a.floor === null ? "none" : money(a.floor)),
+    el("td", { className: "num" + (a.balance < 0 ? " neg" : "") }, money(a.balance)))));
+  $("sum").textContent = money(state.sum);
+
+  const reversedBy = new Map();
+  for (const e of state.journal) if (e.reversalOf !== null) reversedBy.set(e.reversalOf, e.entry);
+
+  const rows = [];
+  for (const e of [...state.journal].reverse()) {
+    e.postings.forEach((p, k) => {
+      const first = k === 0;
+      const last = el("td", { className: "num" });
+      if (first) {
+        if (e.reversalOf !== null) last.append(el("span", { className: "tag" }, `reversal of ${e.reversalOf}`));
+        else if (reversedBy.has(e.entry)) last.append(el("span", { className: "tag" }, `reversed by ${reversedBy.get(e.entry)}`));
+        else {
+          const button = el("button", { type: "button", className: "small" }, "Reverse");
+          button.onclick = () => reverse(e.entry, button);
+          last.append(button);
+        }
+      }
+      const row = el("tr", null,
+        el("td", { className: "entry-no" }, first ? String(e.entry) : ""),
+        el("td", null, accountName(p.account)),
+        el("td", { className: "num" }, p.amount > 0 ? money(p.amount) : ""),
+        el("td", { className: "num" }, p.amount < 0 ? money(-p.amount) : ""),
+        last);
+      if (k < e.postings.length - 1) for (const td of row.cells) td.style.borderBottom = "none";
+      rows.push(row);
+    });
+  }
+  $("journal").replaceChildren(...rows);
+  $("journal-empty").hidden = state.journal.length > 0;
+}
+
+async function refresh() {
+  const state = await call("/api/state");
+  if (!state.ok) throw new Error(state.message);
+  render(state);
+}
+
+function failure(answer, action) {
+  if (answer.error === "rejected") return `Rejected: ${answer.message}. Nothing was ${action}.`;
+  return `The request could not be processed: ${answer.message}`;
+}
+
+async function reverse(entry, button) {
+  button.disabled = true;
+  try {
+    const answer = await call("/api/reverse", { entry });
+    if (answer.ok) say(`Entry ${entry} reversed by entry ${answer.entry}.`);
+    else say(failure(answer, "reversed"), true);
+    await refresh();
+  } catch (e) {
+    say("The ledger is not reachable. Check that the server is still running.", true);
+    button.disabled = false;
+  }
+}
+
+$("add-line").onclick = addLine;
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  const { postings, error, box } = readLines();
+  if (error) { say(error, true); box.focus(); return; }
+  if (postings.length === 0) { say("Enter at least one amount before posting.", true); return; }
+  const submit = event.target.querySelector("[type=submit]");
+  submit.disabled = true;
+  try {
+    const answer = await call("/api/post", { postings });
+    if (answer.ok) { say(`Posted as entry ${answer.entry}.`); await refresh(); resetForm(); }
+    else say(failure(answer, "posted"), true);
+  } catch (e) {
+    say("The ledger is not reachable. Check that the server is still running.", true);
+  }
+  submit.disabled = false;
+};
+
+refresh().then(resetForm).catch(() =>
+  say("The ledger is not reachable. Check that the server is still running.", true));
+</script>
+</body>
+</html>
