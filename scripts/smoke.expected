@@ -1,0 +1,13 @@
+{"entries":0,"ok":true,"ready":true}
+{"entry":0,"ok":true}
+{"entry":1,"ok":true}
+{"error":"rejected","message":"debit and credit differ","ok":false,"reason":"unbalanced"}
+{"account":99,"error":"rejected","message":"account 99 is not in the chart","ok":false,"reason":"unknownAccount"}
+{"account":1,"error":"rejected","message":"account 1 would drop below its floor","ok":false,"reason":"belowFloor"}
+{"entry":2,"ok":true}
+{"error":"rejected","message":"the entry has already been reversed","ok":false,"reason":"alreadyReversed"}
+{"error":"rejected","message":"the entry is itself a reversal","ok":false,"reason":"isReversal"}
+{"error":"rejected","message":"no such journal entry","ok":false,"reason":"noSuchEntry"}
+{"error":"badRequest","message":"offset 0: expected: true","ok":false}
+{"balances":[{"account":1,"balance":100000,"floor":-50000,"name":"Bank"},{"account":2,"balance":-100000,"floor":null,"name":"Equity"},{"account":3,"balance":0,"floor":0,"name":"Cash"}],"ok":true,"sum":0}
+{"journal":[{"entry":0,"postings":[{"account":1,"amount":100000},{"account":2,"amount":-100000}],"reversalOf":null},{"entry":1,"postings":[{"account":3,"amount":20000},{"account":1,"amount":-20000}],"reversalOf":null},{"entry":2,"postings":[{"account":3,"amount":-20000},{"account":1,"amount":20000}],"reversalOf":1}],"ok":true}

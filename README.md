@@ -19,7 +19,9 @@ A minimal core for double-entry bookkeeping in Lean 4, split up by trust:
 | [Impl.lean](SoftLean/Ledger/Impl.lean) | Implementation with balances in a hash map | no |
 | [Proof.lean](SoftLean/Ledger/Proof.lean) | Proof that the implementation satisfies the specification | no |
 | [Store.lean](SoftLean/Ledger/Store.lean) | Storage format, saving and loading, with their theorems | only the statements |
+| [Book.lean](SoftLean/Ledger/Book.lean) | Interface for programs around the core: a ledger that carries its proof of validity | only the statements |
 | [Gate.lean](SoftLean/Ledger/Gate.lean) | Axiom audit and executable examples | no |
+| [Server.lean](Server.lean) | `ledgerd`: the core as a process with a JSON protocol and a journal file | not verified |
 
 The chart of accounts defines which accounts exist and which floor their balance has (no overdraft, overdraft up to a limit, or unlimited). The core accepts two kinds of requests:
 
@@ -72,11 +74,29 @@ The demo program posts transactions against an example chart of accounts, reject
 lake exe demo
 ```
 
+## Running the core as a process
+
+`ledgerd` reads one JSON request per line from standard input and answers with one JSON line each. Accepted requests are appended to a journal file, which is loaded again at the next start.
+
+```bash
+lake exe ledgerd examples/chart.json journal.txt
+```
+
+```text
+{"op":"post","postings":[{"account":1,"amount":100000},{"account":2,"amount":-100000}]}
+{"op":"reverse","entry":0}
+{"op":"balances"}
+{"op":"journal"}
+```
+
+The process itself is not verified. What the type checker enforces is that it holds the ledger only as a `Book`, which can only come from loading and posting through the verified core. The protocol is described in the [documentation](docs/DOCUMENTATION.md#as-a-process-ledgerd).
+
 ## What the guarantee does not cover
 
 - The proof is about the Lean definition, not the compiled binary. The compiler, the runtime and the C implementation of the hash map are part of the trusted base.
 - A proof is only as good as the specification. If it is wrong or too weak, the proof does not help.
 - The ledger core is deliberately small: one currency, no account types, no upper limits, no posting dates or periods, no concurrency.
+- `ledgerd` is not verified: parsing JSON, formatting responses and file I/O can be wrong. It cannot bring the ledger into an invalid state, but it can, for example, display a correct balance wrongly.
 - Persistence is proved down to lines of decimal tokens. Joining them into a file, writing it and reading it back is not covered, and neither is a crash in the middle of writing.
 - The chart of accounts is fixed; accounts cannot be opened or closed at run time.
 - A reversal can fail at a floor if the money has already been moved on.
